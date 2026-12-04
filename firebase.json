@@ -1,0 +1,9 @@
+{
+  "firestore": {
+    "database": "ai-studio-casemindintellig-b9b82a60-578a-46be-a570-ca173621b80a",
+    "rules": "firestore.rules"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  }
+}

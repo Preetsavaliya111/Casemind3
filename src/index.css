@@ -1,37 +1,90 @@
 @import "tailwindcss";
 
 @layer base {
-  :root {
-    --color-surface: #faf8ff;
-    --color-surface-dim: #d2d9f4;
-    --color-surface-bright: #faf8ff;
-    --color-surface-lowest: #ffffff;
-    --color-surface-low: #f2f3ff;
-    --color-surface-container: #eaedff;
-    --color-surface-high: #e2e7ff;
-    --color-surface-highest: #dae2fd;
-    --color-on-surface: #131b2e;
-    --color-on-surface-variant: #464555;
-    --color-outline: #777587;
-    --color-outline-variant: #c7c4d8;
-    --color-primary: #4f46e5;
-    --color-primary-dark: #3525cd;
-    --color-secondary: #0891b2;
-    --color-tertiary: #7c3aed;
-    --color-emerald: #059669;
-    --color-amber: #d97706;
-    --color-ruby: #dc2626;
+  :root,
+  html.dark {
+    --cm-bg-main: #090D16;
+    --cm-bg-secondary: #0D1421;
+    --cm-bg-sidebar: #0B111C;
+    --cm-bg-card: #111A29;
+    --cm-bg-elevated: #162235;
+    --cm-bg-hover: #1B2940;
+    --cm-accent-primary: #6366F1;
+    --cm-accent-secondary: #38BDF8;
+    --cm-success: #22C55E;
+    --cm-warning: #F59E0B;
+    --cm-danger: #EF4444;
+    --cm-text-primary: #F8FAFC;
+    --cm-text-secondary: #94A3B8;
+    --cm-text-muted: #64748B;
+    --cm-border: #1E293B;
+    --cm-border-strong: #2D3B52;
+  }
+
+  html.light {
+    --cm-bg-main: #F8FAFC;
+    --cm-bg-secondary: #F1F5F9;
+    --cm-bg-sidebar: #FFFFFF;
+    --cm-bg-card: #FFFFFF;
+    --cm-bg-elevated: #F8FAFC;
+    --cm-bg-hover: #EEF2FF;
+    --cm-accent-primary: #4F46E5;
+    --cm-accent-secondary: #0284C7;
+    --cm-success: #16A34A;
+    --cm-warning: #D97706;
+    --cm-danger: #DC2626;
+    --cm-text-primary: #0F172A;
+    --cm-text-secondary: #475569;
+    --cm-text-muted: #64748B;
+    --cm-border: #E2E8F0;
+    --cm-border-strong: #CBD5E1;
   }
 
   body {
     font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background-color: #faf8ff;
-    color: #131b2e;
+    background-color: var(--cm-bg-main);
+    color: var(--cm-text-primary);
+    transition: background-color 150ms ease, color 150ms ease;
   }
 
   code, pre, .font-mono {
-    font-family: 'JetBrains Mono', monospace;
+    font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   }
+}
+
+/* Reusable semantic surface classes */
+.cm-surface-main {
+  background-color: var(--cm-bg-main);
+  color: var(--cm-text-primary);
+}
+.cm-surface-secondary {
+  background-color: var(--cm-bg-secondary);
+}
+.cm-surface-sidebar {
+  background-color: var(--cm-bg-sidebar);
+  border-color: var(--cm-border);
+}
+.cm-card {
+  background-color: var(--cm-bg-card);
+  border: 1px solid var(--cm-border);
+  border-radius: 0.75rem;
+}
+.cm-card-elevated {
+  background-color: var(--cm-bg-elevated);
+  border: 1px solid var(--cm-border-strong);
+  border-radius: 0.75rem;
+}
+.cm-border {
+  border-color: var(--cm-border);
+}
+.cm-text-primary {
+  color: var(--cm-text-primary);
+}
+.cm-text-secondary {
+  color: var(--cm-text-secondary);
+}
+.cm-text-muted {
+  color: var(--cm-text-muted);
 }
 
 /* Custom scrollbars for data-dense engineering UI */
@@ -40,17 +93,16 @@
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: #f2f3ff;
+  background: var(--cm-bg-secondary);
 }
 ::-webkit-scrollbar-thumb {
-  background: #c7c4d8;
+  background: var(--cm-border-strong);
   border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #777587;
+  background: var(--cm-text-muted);
 }
 
-/* Blinking cursor for terminal */
 @keyframes terminalCursor {
   0%, 100% { opacity: 1; }
   50% { opacity: 0; }
@@ -60,10 +112,9 @@
   animation: terminalCursor 1s infinite;
 }
 
-/* Radar pulse animation */
 @keyframes subtlePulse {
   0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.8; transform: scale(1.02); }
+  50% { opacity: 0.85; transform: scale(1.015); }
 }
 
 .animate-subtle-pulse {

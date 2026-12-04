@@ -4,6 +4,24 @@ export type IncidentStatus = 'TRIAGING' | 'INVESTIGATING' | 'MITIGATING' | 'MONI
 
 export type UserRole = 'ADMIN' | 'MANAGER' | 'AGENT' | 'VIEWER';
 
+export type AppTab =
+  | 'overview'
+  | 'incidents'
+  | 'workspace'
+  | 'graph'
+  | 'knowledge'
+  | 'telemetry'
+  | 'admin'
+  | 'copilot'
+  | 'settings';
+
+export interface Organization {
+  id: string;
+  name: string;
+  slug: string;
+  plan: 'ENTERPRISE' | 'PRO' | 'STARTER';
+}
+
 export interface UserProfile {
   id: string;
   name: string;
@@ -12,6 +30,10 @@ export interface UserProfile {
   email: string;
   team: string;
   activeSince: string;
+  orgId?: string;
+  status?: 'ACTIVE' | 'DEACTIVATED';
+  mfaEnabled?: boolean;
+  lastActiveAt?: string;
 }
 
 export interface Assignee {
@@ -135,6 +157,10 @@ export interface Incident {
   blastRadius: BlastRadius;
   slaRemainingMinutes: number;
   openedAt: string;
+  updatedAt?: string;
+  orgId?: string;
+  isSampleData?: boolean;
+  resolutionSummary?: string;
   assignee: Assignee;
   cognitiveSynthesis: {
     summary: string;
@@ -171,7 +197,7 @@ export interface Incident {
 export interface GraphNode {
   id: string;
   name: string;
-  type: 'SERVICE' | 'INCIDENT' | 'RUNBOOK' | 'FAILURE_MODE' | 'DATABASE';
+  type: 'SERVICE' | 'INCIDENT' | 'RUNBOOK' | 'FAILURE_MODE' | 'DATABASE' | 'KNOWLEDGE' | 'DEPLOYMENT';
   severity?: 'CRITICAL' | 'WARN' | 'HEALTHY';
   x: number;
   y: number;
@@ -196,6 +222,11 @@ export interface KnowledgeArticle {
   updatedAt: string;
   relatedIncidents: string[];
   documentType: 'MARKDOWN' | 'RUNBOOK' | 'LOG_SPEC' | 'INGESTED_PDF' | 'INCIDENT_SOP';
+  orgId?: string;
+  processingStatus?: 'INDEXED' | 'PROCESSING' | 'FAILED';
+  visibility?: 'ORG' | 'RESTRICTED' | 'PUBLIC';
+  embeddingCount?: number;
+  sourceFileName?: string;
 }
 
 export interface AuditLogEntry {
@@ -207,6 +238,7 @@ export interface AuditLogEntry {
   target: string;
   details: string;
   severity: 'INFO' | 'SECURITY' | 'MUTATION' | 'OVERRIDE';
+  orgId?: string;
 }
 
 export interface NotificationItem {
@@ -226,4 +258,13 @@ export interface CopilotMessage {
   timestamp: string;
   citations?: Array<{ title: string; source: string; confidence: number }>;
   isThinking?: boolean;
+  incidentId?: string;
+}
+
+export interface CopilotConversation {
+  id: string;
+  title: string;
+  incidentId?: string;
+  updatedAt: string;
+  messages: CopilotMessage[];
 }

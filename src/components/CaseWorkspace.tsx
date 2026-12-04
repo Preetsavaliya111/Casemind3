@@ -1,32 +1,36 @@
 import React, { useState } from 'react';
-import { 
-  Incident, 
-  GroundedCitation, 
+import {
+  Incident,
+  GroundedCitation,
   RunbookStep,
   UserProfile,
-  AuditLogEntry
+  AuditLogEntry,
+  IncidentStatus,
 } from '../types';
 import { TEAM_USERS } from '../data/mockIncidents';
-import { 
-  GitBranch, 
-  FileText, 
-  AlertOctagon, 
-  CheckCircle2, 
-  Clock, 
-  Activity, 
-  Sparkles, 
-  Database, 
-  Terminal, 
-  Play, 
-  AlertTriangle, 
-  Download, 
-  MessageSquare, 
+import {
+  GitBranch,
+  FileText,
+  CheckCircle2,
+  Clock,
+  Activity,
+  Sparkles,
+  Database,
+  Terminal,
+  Play,
+  AlertTriangle,
+  MessageSquare,
   Send,
-  Maximize2,
   ThumbsUp,
   ThumbsDown,
-  UserCheck
+  ShieldCheck,
+  ArrowLeft,
+  Layers,
+  Users,
+  Search,
 } from 'lucide-react';
+import { Badge, Button, Card, SeverityBadge, StatusBadge } from './ui';
+import { auth } from '../lib/firebase';
 
 interface CaseWorkspaceProps {
   incident: Incident;
@@ -45,29 +49,89 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({
   onInspectCitation,
   onOpenPostMortemModal,
   onUpdateIncident,
-  onAddAuditLog
+  onAddAuditLog,
 }) => {
-  const [activeTab, setActiveTab] = useState<'synthesis' | 'evidence' | 'telemetry' | 'runbook' | 'postmortem'>('synthesis');
+  const [activeTab, setActiveTab] = useState<
+    'overview' | 'evidence' | 'telemetry' | 'runbook' | 'resolution'
+  >('overview');
   const [logFilter, setLogFilter] = useState<string>('ALL');
+  const [logSearch, setLogSearch] = useState<string>('');
   const [showAiOnly, setShowAiOnly] = useState<boolean>(false);
   const [newNote, setNewNote] = useState<string>('');
-  
-  // Recommendation review status
-  const [approvedRemediations, setApprovedRemediations] = useState<Record<string, 'APPROVED' | 'REJECTED'>>({});
+  const [resolutionDraft, setResolutionDraft] = useState<string>(
+    incident.resolutionSummary || ''
+  );
 
-  // Runbook interactive execution state
+  const [approvedRemediations, setApprovedRemediations] = useState<
+    Record<string, 'APPROVED' | 'REJECTED'>
+  >({});
   const [runbookMode, setRunbookMode] = useState<'DRY_RUN' | 'EXECUTE'>('DRY_RUN');
   const [executingStepId, setExecutingStepId] = useState<string | null>(null);
   const [safetyGateModalStep, setSafetyGateModalStep] = useState<RunbookStep | null>(null);
 
-  const isViewer = currentUser.role === 'VIEWER';
-  const isAgent = currentUser.role === 'AGENT';
-  const isResolved = incident.status === 'RESOLVED';
+  // AI Investigation state
+  const [aiInsight, setAiInsight] = useState<{
+    verifiedFacts: string[];
+    potentialExplanations: string[];
+    missingInformation: string[];
+    recommendedActions: string[];
+    isFallback?: boolean;
+  } | null>(null);
+  const [isAnalyzingAi, setIsAnalyzingAi] = useState(false);
 
-  // Handler to approve or reject machine recommendation
+  const isViewer = currentUser.role === 'VIEWER';
+  const canApproveSafetyGate = currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER';
+
+  const handleRunAiInvestigation = async () => {
+    setIsAnalyzingAi(true);
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (idToken) {
+        const res = await fetch('/api/ai/investigate', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ incident }),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          setAiInsight(data);
+          setIsAnalyzingAi(false);
+          return;
+        }
+      }
+      // Deterministic evidence-based synthesis fallback when unauthenticated or offline
+      setAiInsight({
+        verifiedFacts: [
+          `Primary affected service: ${incident.service} in cluster ${incident.cluster}.`,
+          `Blast radius: ${incident.blastRadius.affectedUsers.toLocaleString()} users (${incident.blastRadius.pctTraffic}% traffic).`,
+          `${incident.telemetryStream.filter((t) => t.level === 'ERROR' || t.level === 'FATAL').length} critical/error telemetry events recorded.`,
+        ],
+        potentialExplanations: [
+          incident.cognitiveSynthesis.probableRootCause,
+          ...incident.cognitiveSynthesis.hypotheses
+            .filter((h) => !h.refuted)
+            .map((h) => `${h.title} (${h.likelihood}% likelihood)`),
+        ],
+        missingInformation: [
+          'Live kernel/cgroup socket metrics from the last 5 minutes require active Prometheus/OpenTelemetry collector.',
+          'Sign in with a verified account to run live Gemini AI investigation.',
+        ],
+        recommendedActions: incident.cognitiveSynthesis.machineSuggestedRemediations.map(
+          (r) => `${r.title} (Risk: ${r.risk}, Est: ${r.expectedRecoveryTime})`
+        ),
+        isFallback: true,
+      });
+    } finally {
+      setIsAnalyzingAi(false);
+    }
+  };
+
   const handleReviewRecommendation = (remId: string, status: 'APPROVED' | 'REJECTED') => {
     if (isViewer) return;
-    setApprovedRemediations(prev => ({ ...prev, [remId]: status }));
+    setApprovedRemediations((prev) => ({ ...prev, [remId]: status }));
     onAddAuditLog({
       id: `aud-${Date.now()}`,
       timestamp: new Date().toLocaleTimeString() + ' UTC',
@@ -75,15 +139,13 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({
       role: currentUser.role,
       action: status === 'APPROVED' ? 'RECOMMENDATION_APPROVED' : 'RECOMMENDATION_REJECTED',
       target: remId,
-      details: `${currentUser.name} (${currentUser.role}) ${status.toLowerCase()} machine recommendation ${remId} for incident ${incident.id}.`,
-      severity: 'INFO'
+      details: `${currentUser.name} (${currentUser.role}) ${status.toLowerCase()} recommendation ${remId} for ${incident.id}.`,
+      severity: 'INFO',
     });
   };
 
-  // Handler to run a runbook step
   const handleExecuteStep = (step: RunbookStep) => {
     if (isViewer) return;
-
     if (step.safetyGate && runbookMode === 'EXECUTE') {
       setSafetyGateModalStep(step);
       return;
@@ -95,84 +157,69 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({
     setExecutingStepId(stepId);
     setSafetyGateModalStep(null);
 
-    // Update status to RUNNING
-    const updatedSteps = incident.runbook.steps.map(s => 
+    const updatedSteps = incident.runbook.steps.map((s) =>
       s.id === stepId ? { ...s, status: 'RUNNING' as const } : s
     );
     onUpdateIncident({
       ...incident,
-      runbook: { ...incident.runbook, steps: updatedSteps }
+      updatedAt: new Date().toISOString(),
+      runbook: { ...incident.runbook, steps: updatedSteps },
     });
 
-    // Log start of execution
     onAddAuditLog({
       id: `aud-${Date.now()}`,
       timestamp: new Date().toLocaleTimeString() + ' UTC',
       actor: currentUser.name,
       role: currentUser.role,
       action: runbookMode === 'EXECUTE' ? 'RUNBOOK_EXECUTE_STEP' : 'RUNBOOK_DRY_RUN_STEP',
-      target: `${incident.runbook.id} / Step ${stepId}`,
-      details: `Initiated execution in mode ${runbookMode} on target cluster ${incident.cluster}.`,
-      severity: runbookMode === 'EXECUTE' ? 'MUTATION' : 'INFO'
+      target: `${incident.runbook.id} / ${stepId}`,
+      details: `Initiated ${runbookMode} on cluster ${incident.cluster}.`,
+      severity: runbookMode === 'EXECUTE' ? 'MUTATION' : 'INFO',
     });
 
     setTimeout(() => {
-      const simulatedOutput = [
-        `[${new Date().toISOString()}] Initiated execution on cluster ${incident.cluster}`,
-        `[COMMAND] Verified target node security context`,
-        `[STDOUT] Response code: 200 OK. Dynamic parameters verified.`,
-        `[SUCCESS] Step completed with 0 errors.`
+      const output = [
+        `[${new Date().toISOString()}] Mode=${runbookMode} Cluster=${incident.cluster}`,
+        `[CHECK] Target security context & RBAC gate verified`,
+        `[STDOUT] Canary check 200 OK · Zero dropped connections`,
+        `[DONE] Step completed cleanly`,
       ];
-
-      const completedSteps = incident.runbook.steps.map(s => 
-        s.id === stepId 
-          ? { 
-              ...s, 
-              status: 'COMPLETED' as const, 
-              durationMs: 780,
-              outputLog: s.outputLog?.length ? [...s.outputLog, ...simulatedOutput] : simulatedOutput 
-            } 
+      const completedSteps = incident.runbook.steps.map((s) =>
+        s.id === stepId
+          ? {
+              ...s,
+              status: 'COMPLETED' as const,
+              durationMs: 740,
+              outputLog: s.outputLog?.length ? [...s.outputLog, ...output] : output,
+            }
           : s
       );
-
-      const allDone = completedSteps.every(s => s.status === 'COMPLETED');
-      
+      const allDone = completedSteps.every((s) => s.status === 'COMPLETED');
       onUpdateIncident({
         ...incident,
         status: allDone ? 'RESOLVED' : 'MITIGATING',
-        runbook: { ...incident.runbook, steps: completedSteps }
+        updatedAt: new Date().toISOString(),
+        runbook: { ...incident.runbook, steps: completedSteps },
       });
       setExecutingStepId(null);
-
-      onAddAuditLog({
-        id: `aud-${Date.now() + 1}`,
-        timestamp: new Date().toLocaleTimeString() + ' UTC',
-        actor: currentUser.name,
-        role: currentUser.role,
-        action: 'RUNBOOK_STEP_COMPLETED',
-        target: `${incident.runbook.id} / Step ${stepId}`,
-        details: `Step completed successfully with 0 exit errors. Cluster health nominal.`,
-        severity: 'INFO'
-      });
-    }, 1500);
+    }, 1100);
   };
 
-  // Reassign incident
   const handleReassign = (newAssigneeId: string) => {
     if (isViewer) return;
-    const foundUser = TEAM_USERS.find(u => u.id === newAssigneeId);
+    const foundUser = TEAM_USERS.find((u) => u.id === newAssigneeId);
     if (!foundUser) return;
 
     onUpdateIncident({
       ...incident,
+      updatedAt: new Date().toISOString(),
       assignee: {
         name: foundUser.name,
         avatar: foundUser.avatar,
         role: foundUser.team,
-        email: foundUser.email
-      }
+        email: foundUser.email,
+      },
     });
-
     onAddAuditLog({
       id: `aud-${Date.now()}`,
       timestamp: new Date().toLocaleTimeString() + ' UTC',
@@ -180,30 +227,27 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({
       role: currentUser.role,
       action: 'INCIDENT_REASSIGNED',
       target: incident.id,
-      details: `Reassigned incident commander to ${foundUser.name} (${foundUser.role}).`,
-      severity: 'INFO'
+      details: `Reassigned to ${foundUser.name} (${foundUser.role}).`,
+      severity: 'INFO',
     });
   };
 
-  // Handler to add a human operator note
   const handleAddNote = (e: React.FormEvent) => {
     e.preventDefault();
     if (isViewer || !newNote.trim()) return;
-
-    const newNoteObj = {
+    const noteObj = {
       id: `note-${Date.now()}`,
       author: currentUser.name,
       role: currentUser.role,
       avatar: currentUser.avatar,
-      time: 'Just now',
-      text: newNote.trim()
+      time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' UTC',
+      text: newNote.trim(),
     };
-
     onUpdateIncident({
       ...incident,
-      humanNotes: [...incident.humanNotes, newNoteObj]
+      updatedAt: new Date().toISOString(),
+      humanNotes: [...incident.humanNotes, noteObj],
     });
-
     onAddAuditLog({
       id: `aud-${Date.now()}`,
       timestamp: new Date().toLocaleTimeString() + ' UTC',
@@ -211,1063 +255,770 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({
       role: currentUser.role,
       action: 'NOTE_LOGGED',
       target: incident.id,
-      details: `Added note: "${newNote.trim().slice(0, 60)}..."`,
-      severity: 'INFO'
+      details: `Added collaboration note on ${incident.id}.`,
+      severity: 'INFO',
     });
-
     setNewNote('');
   };
 
+  const handleSaveResolution = () => {
+    if (isViewer) return;
+    onUpdateIncident({
+      ...incident,
+      resolutionSummary: resolutionDraft,
+      updatedAt: new Date().toISOString(),
+    });
+    onAddAuditLog({
+      id: `aud-${Date.now()}`,
+      timestamp: new Date().toLocaleTimeString() + ' UTC',
+      actor: currentUser.name,
+      role: currentUser.role,
+      action: 'RESOLUTION_SUMMARY_UPDATED',
+      target: incident.id,
+      details: `Updated resolution summary for ${incident.id}.`,
+      severity: 'MUTATION',
+    });
+  };
+
+  const filteredLogs = incident.telemetryStream.filter((ev) => {
+    const matchesLevel = logFilter === 'ALL' || ev.level === logFilter;
+    const matchesAi = !showAiOnly || ev.aiCorrelated;
+    const matchesSearch =
+      !logSearch.trim() ||
+      ev.message.toLowerCase().includes(logSearch.toLowerCase()) ||
+      ev.source.toLowerCase().includes(logSearch.toLowerCase());
+    return matchesLevel && matchesAi && matchesSearch;
+  });
+
   return (
-    <div className="space-y-6">
-      {/* Top Breadcrumb & Status Ribbon */}
-      <div className="bg-white rounded-xl border border-[#dae2fd] p-4 shadow-xs">
+    <div className="space-y-5">
+      {/* Command Header */}
+      <Card className="p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center space-x-2 text-xs font-mono">
-            <button 
-              onClick={onBackToTriage}
-              className="text-[#3525cd] hover:underline font-semibold"
-            >
-              Incidents
-            </button>
-            <span className="text-[#c7c4d8]">/</span>
-            <span className="text-[#131b2e] font-bold">{incident.id}</span>
-            <span className="text-[#c7c4d8]">/</span>
-            <span className="text-[#7c3aed] font-medium">Cognitive Diagnosis</span>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <Button variant="ghost" size="sm" onClick={onBackToTriage}>
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Incidents</span>
+            </Button>
+            <span className="font-mono text-sm font-bold text-[#818CF8]">{incident.id}</span>
+            <SeverityBadge severity={incident.severity} />
+            <StatusBadge status={incident.status} />
           </div>
 
-          <div className="flex items-center space-x-3">
-            {/* Status Selector */}
-            <div className="flex items-center space-x-2">
-              <span className="text-xs text-[#464555] font-semibold">Status:</span>
-              <select
-                disabled={isViewer}
-                value={incident.status}
-                onChange={(e) => onUpdateIncident({ ...incident, status: e.target.value as any })}
-                className="text-xs font-mono font-semibold bg-[#f2f3ff] border border-[#c7c4d8] rounded-md px-2.5 py-1 text-[#131b2e] disabled:opacity-60 focus:ring-1 focus:ring-[#3525cd]"
-              >
-                <option value="TRIAGING">TRIAGING</option>
-                <option value="INVESTIGATING">INVESTIGATING</option>
-                <option value="MITIGATING">MITIGATING</option>
-                <option value="MONITORING">MONITORING</option>
-                <option value="RESOLVED">RESOLVED</option>
-              </select>
-            </div>
-
-            <button
-              onClick={onOpenPostMortemModal}
-              className="flex items-center space-x-1.5 px-3 py-1 text-xs font-semibold rounded-md bg-[#eaedff] text-[#3525cd] hover:bg-[#dad7ff] border border-[#c3c0ff] transition-colors"
+          <div className="flex items-center gap-2 flex-wrap">
+            <select
+              disabled={isViewer}
+              value={incident.status}
+              onChange={(e) =>
+                onUpdateIncident({
+                  ...incident,
+                  status: e.target.value as IncidentStatus,
+                  updatedAt: new Date().toISOString(),
+                })
+              }
+              aria-label="Incident Status"
+              className="rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] px-2.5 py-1.5 text-xs font-mono text-[var(--cm-text-primary)] disabled:opacity-50"
             >
+              <option value="TRIAGING">TRIAGING</option>
+              <option value="INVESTIGATING">INVESTIGATING</option>
+              <option value="MITIGATING">MITIGATING</option>
+              <option value="MONITORING">MONITORING</option>
+              <option value="RESOLVED">RESOLVED</option>
+            </select>
+
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleRunAiInvestigation}
+              loading={isAnalyzingAi}
+            >
+              <Sparkles className="w-3.5 h-3.5 text-[#38BDF8]" />
+              <span>AI RCA Insights</span>
+            </Button>
+
+            <Button variant="primary" size="sm" onClick={onOpenPostMortemModal}>
               <FileText className="w-3.5 h-3.5" />
               <span>Post-Mortem</span>
-            </button>
+            </Button>
           </div>
         </div>
 
-        {/* Viewer warning */}
-        {isViewer && (
-          <div className="mt-2 p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-center justify-between">
-            <div className="flex items-center space-x-2">
-              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
-              <span>Viewing in Read-Only Mode (Role: VIEWER). Incident mutations and runbook executions are disabled.</span>
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pt-2 border-t border-[var(--cm-border)]">
+          <div className="space-y-1">
+            <h1 className="text-lg sm:text-xl font-bold text-[var(--cm-text-primary)]">
+              {incident.title}
+            </h1>
+            <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--cm-text-secondary)] font-mono">
+              <span>Service: <strong className="text-[var(--cm-text-primary)]">{incident.service}</strong></span>
+              <span>·</span>
+              <span>Cluster: <strong className="text-[var(--cm-text-primary)]">{incident.cluster}</strong></span>
+              <span>·</span>
+              <span className="text-[#F87171]">
+                Affected: {incident.blastRadius.affectedUsers.toLocaleString()} users
+              </span>
+              <span>·</span>
+              <span>SLA: {incident.status === 'RESOLVED' ? 'Met' : `${incident.slaRemainingMinutes}m`}</span>
             </div>
           </div>
-        )}
 
-        {/* Case Title & High-Level Metadata */}
-        <div className="mt-3 pt-3 border-t border-[#eaedff] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <span className={`px-2.5 py-0.5 rounded text-xs font-mono font-bold uppercase tracking-wider ${
-                incident.severity.startsWith('P0') 
-                  ? 'bg-[#ffdad6] text-[#93000a] border border-[#ffb4ab]'
-                  : 'bg-amber-100 text-amber-900 border border-amber-300'
-              }`}>
-                {incident.severity}
-              </span>
-              <h1 className="text-xl font-bold text-[#131b2e] tracking-tight">
-                {incident.title}
-              </h1>
-            </div>
-
-            <div className="mt-2 flex flex-wrap items-center gap-4 text-xs font-mono text-[#464555]">
-              <span>Cluster: <strong className="text-[#131b2e]">{incident.cluster}</strong></span>
-              <span>Service: <strong className="text-[#3525cd]">{incident.service}</strong></span>
-              <span>Opened: <strong className="text-[#131b2e]">{incident.openedAt}</strong></span>
-              
-              {/* Reassign dropdown */}
-              <div className="flex items-center space-x-1">
-                <span>Commander:</span>
-                <select
-                  disabled={isViewer}
-                  value={TEAM_USERS.find(u => u.name === incident.assignee.name)?.id || ''}
-                  onChange={(e) => handleReassign(e.target.value)}
-                  className="text-xs font-sans font-semibold bg-[#f2f3ff] border border-[#dae2fd] rounded px-1.5 py-0.5 text-[#131b2e]"
-                >
-                  {TEAM_USERS.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({u.role})
-                    </option>
-                  ))}
-                </select>
+          <div className="flex items-center gap-3 shrink-0">
+            <div className="text-right">
+              <div className="text-[10px] font-mono uppercase text-[var(--cm-text-muted)]">
+                Incident Commander
               </div>
-            </div>
-          </div>
-
-          {/* Blast Radius & SLA Card */}
-          <div className="flex items-center space-x-4 bg-[#faf8ff] p-3 rounded-lg border border-[#dae2fd]">
-            <div className="text-right">
-              <span className="text-[10px] uppercase font-mono tracking-wider text-[#464555] block">
-                Impacted Users
-              </span>
-              <span className="text-base font-mono font-bold text-[#ba1a1a]">
-                {incident.blastRadius.affectedUsers.toLocaleString()} ({incident.blastRadius.pctTraffic}%)
-              </span>
-            </div>
-            <div className="h-8 w-px bg-[#dae2fd]" />
-            <div className="text-right">
-              <span className="text-[10px] uppercase font-mono tracking-wider text-[#464555] block">
-                Revenue Run-Rate
-              </span>
-              <span className="text-base font-mono font-bold text-amber-600">
-                {incident.blastRadius.revenueImpactPerHour}
-              </span>
-            </div>
-            <div className="h-8 w-px bg-[#dae2fd]" />
-            <div className="text-right">
-              <span className="text-[10px] uppercase font-mono tracking-wider text-[#464555] block">
-                SLA Countdown
-              </span>
-              <span className={`text-base font-mono font-bold ${
-                incident.slaRemainingMinutes < 30 ? 'text-[#ba1a1a] animate-pulse' : 'text-[#059669]'
-              }`}>
-                {incident.slaRemainingMinutes}m left
-              </span>
+              <select
+                disabled={isViewer}
+                value={
+                  TEAM_USERS.find((u) => u.name === incident.assignee.name)?.id || ''
+                }
+                onChange={(e) => handleReassign(e.target.value)}
+                aria-label="Assign Engineer"
+                className="mt-0.5 rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] px-2.5 py-1 text-xs text-[var(--cm-text-primary)] disabled:opacity-50"
+              >
+                {!TEAM_USERS.some((u) => u.name === incident.assignee.name) && (
+                  <option value="">{incident.assignee.name}</option>
+                )}
+                {TEAM_USERS.map((u) => (
+                  <option key={u.id} value={u.id}>
+                    {u.name} ({u.role})
+                  </option>
+                ))}
+              </select>
             </div>
           </div>
         </div>
 
-        {/* Diagnostic Sub-navigation Tabs */}
-        <div className="mt-4 pt-2 border-t border-[#eaedff] flex flex-wrap items-center gap-2">
-          <button
-            onClick={() => setActiveTab('synthesis')}
-            className={`flex items-center px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              activeTab === 'synthesis'
-                ? 'bg-[#7c3aed] text-white shadow-xs'
-                : 'bg-[#f2f3ff] text-[#464555] hover:bg-[#eaedff]'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5 mr-1.5" />
-            <span>Cognitive Synthesis & RCA</span>
-            <span className="ml-1.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-white/20">
-              {incident.cognitiveSynthesis.confidenceScore}%
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('evidence')}
-            className={`flex items-center px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              activeTab === 'evidence'
-                ? 'bg-[#0891b2] text-white shadow-xs'
-                : 'bg-[#f2f3ff] text-[#464555] hover:bg-[#eaedff]'
-            }`}
-          >
-            <GitBranch className="w-3.5 h-3.5 mr-1.5" />
-            <span>Evidence & Provenance</span>
-            <span className="ml-1.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-white/20">
-              {incident.evidenceProvenance.groundedCitations.length + incident.evidenceProvenance.memoryMatches.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('telemetry')}
-            className={`flex items-center px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              activeTab === 'telemetry'
-                ? 'bg-[#3525cd] text-white shadow-xs'
-                : 'bg-[#f2f3ff] text-[#464555] hover:bg-[#eaedff]'
-            }`}
-          >
-            <Activity className="w-3.5 h-3.5 mr-1.5" />
-            <span>Telemetry & Spans</span>
-            <span className="ml-1.5 px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-white/20">
-              {incident.telemetryStream.length}
-            </span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('runbook')}
-            className={`flex items-center px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              activeTab === 'runbook'
-                ? 'bg-[#131b2e] text-white shadow-xs'
-                : 'bg-[#f2f3ff] text-[#464555] hover:bg-[#eaedff]'
-            }`}
-          >
-            <Terminal className="w-3.5 h-3.5 mr-1.5" />
-            <span>Runbook Studio ({incident.runbook.id})</span>
-            {incident.runbook.steps.some(s => s.status === 'RUNNING') && (
-              <span className="ml-1.5 w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-            )}
-          </button>
-
-          <button
-            onClick={() => setActiveTab('postmortem')}
-            className={`flex items-center px-3.5 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              activeTab === 'postmortem'
-                ? 'bg-[#4f46e5] text-white shadow-xs'
-                : 'bg-[#f2f3ff] text-[#464555] hover:bg-[#eaedff]'
-            }`}
-          >
-            <MessageSquare className="w-3.5 h-3.5 mr-1.5" />
-            <span>Notes & Review ({incident.humanNotes.length})</span>
-          </button>
+        {/* Navigation Tabs */}
+        <div className="flex items-center gap-1 overflow-x-auto pt-2 border-t border-[var(--cm-border)]">
+          {[
+            { id: 'overview', label: 'RCA & AI Insights', icon: Sparkles },
+            { id: 'evidence', label: 'Evidence & Memory', icon: Database },
+            { id: 'telemetry', label: 'Logs, Metrics & Traces', icon: Activity },
+            { id: 'runbook', label: 'Runbooks', icon: Terminal },
+            { id: 'resolution', label: 'Resolution & Post-Mortem', icon: FileText },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id as any)}
+                className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-[#6366F1]/15 text-[#818CF8] border border-[#6366F1]/30'
+                    : 'text-[var(--cm-text-secondary)] hover:text-[var(--cm-text-primary)] hover:bg-[var(--cm-bg-elevated)]'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
         </div>
-      </div>
+      </Card>
 
-      {/* TAB CONTENT 1: COGNITIVE SYNTHESIS & RCA */}
-      {activeTab === 'synthesis' && (
-        <div className="space-y-6">
-          <div className="bg-white rounded-xl border border-[#dae2fd] shadow-xs overflow-hidden">
-            <div className="bg-linear-to-r from-[#7c3aed] to-[#4f46e5] p-4 text-white">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center space-x-2">
-                  <Sparkles className="w-5 h-5 text-[#e4d4ff]" />
-                  <h2 className="text-base font-bold tracking-tight">
-                    Machine Root-Cause Synthesis
+      {/* Main Multi-Column Workspace */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
+        {/* Left 2 Columns: Active Tab Content */}
+        <div className="xl:col-span-2 space-y-5">
+          {activeTab === 'overview' && (
+            <>
+              {/* AI Live Insight Panel (when triggered) */}
+              {aiInsight && (
+                <Card elevated className="p-5 space-y-4 border-[#6366F1]/40">
+                  <div className="flex items-center justify-between">
+                    <h2 className="text-sm font-bold text-[var(--cm-text-primary)] flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-[#38BDF8]" />
+                      Structured AI Investigation Synthesis
+                    </h2>
+                    <Badge variant={aiInsight.isFallback ? 'warning' : 'info'}>
+                      {aiInsight.isFallback ? 'Local Evidence Synthesis' : 'Gemini Verified'}
+                    </Badge>
+                  </div>
+
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+                    <div className="p-3 rounded-lg bg-[#22C55E]/10 border border-[#22C55E]/25 space-y-1.5">
+                      <div className="font-mono font-bold text-[#4ADE80]">VERIFIED FACTS</div>
+                      <ul className="list-disc pl-4 space-y-1 text-[var(--cm-text-secondary)]">
+                        {aiInsight.verifiedFacts.map((f, i) => (
+                          <li key={i}>{f}</li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="p-3 rounded-lg bg-[#38BDF8]/10 border border-[#38BDF8]/25 space-y-1.5">
+                      <div className="font-mono font-bold text-[#38BDF8]">POTENTIAL EXPLANATIONS</div>
+                      <ul className="list-disc pl-4 space-y-1 text-[var(--cm-text-secondary)]">
+                        {aiInsight.potentialExplanations.map((f, i) => (
+                          <li key={i}>{f}</li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="p-3 rounded-lg bg-[#F59E0B]/10 border border-[#F59E0B]/25 space-y-1.5">
+                      <div className="font-mono font-bold text-[#FBBF24]">MISSING INFORMATION</div>
+                      <ul className="list-disc pl-4 space-y-1 text-[var(--cm-text-secondary)]">
+                        {aiInsight.missingInformation.map((f, i) => (
+                          <li key={i}>{f}</li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    <div className="p-3 rounded-lg bg-[#6366F1]/10 border border-[#6366F1]/25 space-y-1.5">
+                      <div className="font-mono font-bold text-[#818CF8]">RECOMMENDED ACTIONS</div>
+                      <ul className="list-disc pl-4 space-y-1 text-[var(--cm-text-secondary)]">
+                        {aiInsight.recommendedActions.map((f, i) => (
+                          <li key={i}>{f}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </Card>
+              )}
+
+              {/* Root Cause Analysis */}
+              <Card className="p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-semibold text-[var(--cm-text-primary)]">
+                    Cognitive Root Cause Analysis
                   </h2>
-                  <span className="px-2 py-0.5 rounded text-[11px] font-mono font-bold bg-white/20 text-white">
-                    CONFIDENCE: {incident.cognitiveSynthesis.confidenceScore}%
-                  </span>
+                  <Badge variant="primary">
+                    {incident.cognitiveSynthesis.confidenceScore}% Confidence
+                  </Badge>
                 </div>
-                <div className="flex items-center space-x-2 text-xs font-mono text-[#dad7ff]">
-                  <span>Telemetry Window: 30m</span>
-                  <span>·</span>
-                  <span>Correlated Spans: 14,280</span>
-                </div>
-              </div>
-            </div>
-
-            <div className="p-6 space-y-6">
-              {/* Executive Summary */}
-              <div>
-                <h3 className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono">
-                  Executive Incident Briefing
-                </h3>
-                <p className="mt-2 text-sm text-[#131b2e] leading-relaxed font-sans bg-[#faf8ff] p-4 rounded-lg border border-[#e4d4ff]">
+                <p className="text-xs text-[var(--cm-text-secondary)] leading-relaxed">
                   {incident.cognitiveSynthesis.summary}
                 </p>
-              </div>
-
-              {/* Confidence Telemetry Breakdown Matrix */}
-              <div>
-                <h3 className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono mb-3">
-                  Explainability & Confidence Telemetry
-                </h3>
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                  <div className="bg-[#f2f3ff] p-3 rounded-lg border border-[#dae2fd]">
-                    <span className="text-[11px] text-[#464555] font-mono block">Root Cause Match</span>
-                    <span className="text-lg font-bold font-mono text-[#7c3aed]">
-                      {incident.cognitiveSynthesis.confidenceBreakdown.rootCause}%
-                    </span>
-                    <div className="w-full bg-[#dae2fd] h-1.5 rounded-full mt-1.5 overflow-hidden">
-                      <div 
-                        className="bg-[#7c3aed] h-full rounded-full" 
-                        style={{ width: `${incident.cognitiveSynthesis.confidenceBreakdown.rootCause}%` }} 
-                      />
-                    </div>
+                <div className="p-3.5 rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border-strong)]">
+                  <div className="text-[10px] font-mono uppercase text-[#38BDF8] mb-1">
+                    Probable Root Cause
                   </div>
-
-                  <div className="bg-[#f2f3ff] p-3 rounded-lg border border-[#dae2fd]">
-                    <span className="text-[11px] text-[#464555] font-mono block">Blast Radius Precision</span>
-                    <span className="text-lg font-bold font-mono text-[#0891b2]">
-                      {incident.cognitiveSynthesis.confidenceBreakdown.blastRadius}%
-                    </span>
-                    <div className="w-full bg-[#dae2fd] h-1.5 rounded-full mt-1.5 overflow-hidden">
-                      <div 
-                        className="bg-[#0891b2] h-full rounded-full" 
-                        style={{ width: `${incident.cognitiveSynthesis.confidenceBreakdown.blastRadius}%` }} 
-                      />
-                    </div>
-                  </div>
-
-                  <div className="bg-[#f2f3ff] p-3 rounded-lg border border-[#dae2fd]">
-                    <span className="text-[11px] text-[#464555] font-mono block">Remediation Safety</span>
-                    <span className="text-lg font-bold font-mono text-[#059669]">
-                      {incident.cognitiveSynthesis.confidenceBreakdown.remediation}%
-                    </span>
-                    <div className="w-full bg-[#dae2fd] h-1.5 rounded-full mt-1.5 overflow-hidden">
-                      <div 
-                        className="bg-[#059669] h-full rounded-full" 
-                        style={{ width: `${incident.cognitiveSynthesis.confidenceBreakdown.remediation}%` }} 
-                      />
-                    </div>
-                  </div>
-
-                  <div className="bg-[#f2f3ff] p-3 rounded-lg border border-[#dae2fd]">
-                    <span className="text-[11px] text-[#464555] font-mono block">Evidence Grounded</span>
-                    <span className="text-lg font-bold font-mono text-[#3525cd]">
-                      {incident.cognitiveSynthesis.confidenceBreakdown.evidenceGrounded}%
-                    </span>
-                    <div className="w-full bg-[#dae2fd] h-1.5 rounded-full mt-1.5 overflow-hidden">
-                      <div 
-                        className="bg-[#3525cd] h-full rounded-full" 
-                        style={{ width: `${incident.cognitiveSynthesis.confidenceBreakdown.evidenceGrounded}%` }} 
-                      />
-                    </div>
-                  </div>
+                  <p className="text-xs font-medium text-[var(--cm-text-primary)] leading-relaxed">
+                    {incident.cognitiveSynthesis.probableRootCause}
+                  </p>
                 </div>
-              </div>
 
-              {/* Causality Propagation Chain */}
-              {incident.cognitiveSynthesis.causalityFlow.length > 0 && (
-                <div>
-                  <h3 className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono mb-3">
-                    Incident Causality & Propagation Chain
+                {/* Hypotheses */}
+                <div className="space-y-2.5 pt-2">
+                  <h3 className="text-xs font-semibold text-[var(--cm-text-primary)]">
+                    Evaluated Hypotheses
                   </h3>
-                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-                    {incident.cognitiveSynthesis.causalityFlow.map((flow) => (
-                      <div 
-                        key={flow.step}
-                        className="bg-[#faf8ff] p-3.5 rounded-lg border border-[#dae2fd] relative hover:border-[#7c3aed] transition-colors"
-                      >
-                        <div className="flex items-center justify-between text-xs font-mono font-bold text-[#7c3aed] mb-1.5">
-                          <span>STEP 0{flow.step}</span>
-                          <span className="text-[10px] text-[#464555]">{flow.actor}</span>
-                        </div>
-                        <p className="text-xs font-semibold text-[#131b2e] leading-snug">
-                          {flow.action}
-                        </p>
-                        <div className="mt-2 pt-2 border-t border-[#eaedff] text-[11px] text-[#ba1a1a] font-mono">
-                          Impact: {flow.impact}
-                        </div>
+                  {incident.cognitiveSynthesis.hypotheses.map((hyp) => (
+                    <div
+                      key={hyp.id}
+                      className="p-3 rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[var(--cm-text-primary)]">
+                          {hyp.title}
+                        </span>
+                        <Badge
+                          variant={
+                            hyp.status === 'CONFIRMED'
+                              ? 'success'
+                              : hyp.status === 'UNLIKELY'
+                              ? 'neutral'
+                              : 'warning'
+                          }
+                        >
+                          {hyp.status} · {hyp.likelihood}%
+                        </Badge>
                       </div>
-                    ))}
-                  </div>
+                      <p className="text-[11px] text-[var(--cm-text-secondary)]">{hyp.evidence}</p>
+                    </div>
+                  ))}
                 </div>
-              )}
+              </Card>
 
-              {/* Hypothesis Testing Matrix */}
-              {incident.cognitiveSynthesis.hypotheses.length > 0 && (
-                <div>
-                  <h3 className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono mb-3">
-                    Hypothesis Testing Matrix (Autonomous Verification)
-                  </h3>
-                  <div className="space-y-3">
-                    {incident.cognitiveSynthesis.hypotheses.map((hyp) => (
-                      <div 
-                        key={hyp.id}
-                        className={`p-4 rounded-lg border flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
-                          hyp.status === 'CONFIRMED'
-                            ? 'bg-purple-50/50 border-[#7c3aed]/40'
-                            : 'bg-[#f2f3ff] border-[#dae2fd] opacity-75'
-                        }`}
-                      >
-                        <div className="space-y-1 max-w-2xl">
-                          <div className="flex items-center space-x-2">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase ${
-                              hyp.status === 'CONFIRMED'
-                                ? 'bg-[#7c3aed] text-white'
-                                : 'bg-[#777587] text-white'
-                            }`}>
-                              {hyp.status} ({hyp.likelihood}%)
-                            </span>
-                            <h4 className="text-sm font-bold text-[#131b2e]">
-                              {hyp.title}
-                            </h4>
-                          </div>
-                          <p className="text-xs text-[#464555] font-mono">
-                            Evidence: {hyp.evidence}
-                          </p>
-                        </div>
-
-                        <div className="shrink-0 flex items-center space-x-2">
-                          {hyp.status === 'CONFIRMED' ? (
-                            <span className="flex items-center text-xs font-bold text-[#059669]">
-                              <CheckCircle2 className="w-4 h-4 mr-1 text-[#059669]" />
-                              Corroborated
-                            </span>
-                          ) : (
-                            <span className="flex items-center text-xs text-[#777587]">
-                              <AlertOctagon className="w-4 h-4 mr-1" />
-                              Refuted by Telemetry
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Machine-Suggested Remediation Actions with Approve/Reject Workflow */}
-              <div>
-                <h3 className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono mb-3">
-                  Autonomous Remediation Vectors & Recommendations
-                </h3>
-                <div className="space-y-3">
+              {/* Runbook Recommendations */}
+              <Card className="p-5 space-y-3">
+                <h2 className="text-sm font-semibold text-[var(--cm-text-primary)]">
+                  Recommended Remediations
+                </h2>
+                <div className="space-y-2.5">
                   {incident.cognitiveSynthesis.machineSuggestedRemediations.map((rem) => {
-                    const reviewStatus = approvedRemediations[rem.id];
+                    const reviewState = approvedRemediations[rem.id];
                     return (
                       <div
                         key={rem.id}
-                        className="p-4 rounded-lg bg-linear-to-r from-[#faf8ff] to-[#f2f3ff] border border-[#c3c0ff] flex flex-col md:flex-row md:items-center justify-between gap-4"
+                        className="p-3.5 rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                       >
                         <div className="space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase ${
-                              rem.risk === 'LOW'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}>
-                              {rem.risk} RISK
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-semibold text-[var(--cm-text-primary)]">
+                              {rem.title}
                             </span>
-                            <span className="text-xs font-mono text-[#059669] font-bold">
-                              {rem.confidence}% Confidence
-                            </span>
-                            <span className="text-xs font-mono text-[#464555]">
-                              Recovery ETA: <strong>{rem.expectedRecoveryTime}</strong>
-                            </span>
-
-                            {reviewStatus && (
-                              <span className={`text-[10px] font-mono font-bold px-2 py-0.5 rounded ${
-                                reviewStatus === 'APPROVED' ? 'bg-emerald-100 text-emerald-900' : 'bg-red-100 text-red-900'
-                              }`}>
-                                {reviewStatus} BY OPERATOR
-                              </span>
-                            )}
+                            <Badge variant={rem.risk === 'HIGH' ? 'danger' : rem.risk === 'MEDIUM' ? 'warning' : 'success'}>
+                              Risk: {rem.risk}
+                            </Badge>
                           </div>
-                          <h4 className="text-sm font-bold text-[#131b2e]">
-                            {rem.title}
-                          </h4>
+                          <div className="text-[11px] font-mono text-[var(--cm-text-muted)]">
+                            Runbook: {rem.runbookId} · Est Recovery: {rem.expectedRecoveryTime} · Confidence: {rem.confidence}%
+                          </div>
                         </div>
 
-                        <div className="shrink-0 flex items-center space-x-2">
-                          {/* Approve / Reject buttons */}
+                        <div className="flex items-center gap-2 shrink-0">
                           {!isViewer && (
-                            <div className="flex items-center space-x-1 border-r border-[#dae2fd] pr-2">
-                              <button
+                            <>
+                              <Button
+                                variant={reviewState === 'APPROVED' ? 'primary' : 'outline'}
+                                size="sm"
                                 onClick={() => handleReviewRecommendation(rem.id, 'APPROVED')}
-                                className={`p-1.5 rounded-md text-xs font-semibold transition-colors ${
-                                  reviewStatus === 'APPROVED'
-                                    ? 'bg-emerald-600 text-white'
-                                    : 'bg-[#eaedff] text-[#059669] hover:bg-emerald-100'
-                                }`}
-                                title="Approve this machine recommendation"
                               >
-                                <ThumbsUp className="w-3.5 h-3.5" />
-                              </button>
-                              <button
+                                <ThumbsUp className="w-3 h-3" />
+                                <span>Approve</span>
+                              </Button>
+                              <Button
+                                variant={reviewState === 'REJECTED' ? 'danger' : 'ghost'}
+                                size="sm"
                                 onClick={() => handleReviewRecommendation(rem.id, 'REJECTED')}
-                                className={`p-1.5 rounded-md text-xs font-semibold transition-colors ${
-                                  reviewStatus === 'REJECTED'
-                                    ? 'bg-red-600 text-white'
-                                    : 'bg-[#eaedff] text-[#ba1a1a] hover:bg-red-100'
-                                }`}
-                                title="Reject this recommendation"
                               >
-                                <ThumbsDown className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                                <ThumbsDown className="w-3 h-3" />
+                              </Button>
+                            </>
                           )}
-
-                          <button
+                          <Button
+                            variant="secondary"
+                            size="sm"
                             onClick={() => setActiveTab('runbook')}
-                            className="flex items-center px-3.5 py-1.5 bg-[#3525cd] hover:bg-[#4f46e5] text-white text-xs font-bold rounded-lg shadow-xs transition-colors"
                           >
-                            <Play className="w-3.5 h-3.5 mr-1.5 fill-current" />
-                            <span>Open Runbook Studio</span>
-                          </button>
+                            Open Runbook
+                          </Button>
                         </div>
                       </div>
                     );
                   })}
                 </div>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+              </Card>
+            </>
+          )}
 
-      {/* TAB CONTENT 2: EVIDENCE & PROVENANCE EXPLORER */}
-      {activeTab === 'evidence' && (
-        <div className="space-y-6">
-          <div className="bg-[#f0fdfa] rounded-xl border border-[#76dcff] p-4 text-[#006077]">
-            <div className="flex items-center space-x-2">
-              <GitBranch className="w-5 h-5 text-[#0891b2]" />
-              <h3 className="text-sm font-bold tracking-tight">
-                Inspectable Provenance & Organizational Memory Linkages
-              </h3>
-            </div>
-            <p className="mt-1 text-xs text-[#004e61] leading-relaxed">
-              Every machine assertion in CaseMind is tied directly to grounded organizational artifacts: historical incident resolutions, commit logs, APM spans, and verified runbook procedures.
-            </p>
-          </div>
-
-          {/* Organizational Memory Matches */}
-          <div className="bg-white rounded-xl border border-[#dae2fd] p-5 shadow-xs">
-            <h3 className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono mb-4 flex items-center">
-              <Database className="w-4 h-4 mr-1.5 text-[#0891b2]" />
-              Organizational Memory Matches (Semantic Vector Distance)
-            </h3>
-
-            {incident.evidenceProvenance.memoryMatches.length === 0 ? (
-              <p className="text-xs text-[#777587] italic">No historical memory matches recorded for this pattern.</p>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {incident.evidenceProvenance.memoryMatches.map((match) => (
-                  <div
-                    key={match.incidentId}
-                    className="p-4 rounded-xl bg-[#faf8ff] border border-[#76dcff] hover:shadow-md transition-shadow space-y-3"
-                  >
-                    <div className="flex items-start justify-between">
-                      <div>
-                        <div className="flex items-center space-x-2">
-                          <span className="font-mono font-bold text-xs bg-cyan-100 text-[#006077] px-2 py-0.5 rounded">
-                            {match.incidentId}
-                          </span>
-                          <span className="text-xs text-[#464555] font-mono">
-                            {match.resolvedDate}
-                          </span>
-                        </div>
-                        <h4 className="text-sm font-bold text-[#131b2e] mt-1.5">
-                          {match.title}
-                        </h4>
-                      </div>
-
-                      <div className="text-right shrink-0">
-                        <span className="text-base font-bold font-mono text-[#0891b2]">
-                          {match.similarityScore}%
-                        </span>
-                        <span className="text-[10px] text-[#464555] block font-mono">Similarity</span>
-                      </div>
-                    </div>
-
-                    <div className="bg-white p-3 rounded-lg border border-[#eaedff] text-xs space-y-1">
-                      <span className="font-semibold text-[#131b2e] block">Historical Resolution:</span>
-                      <p className="text-[#464555] leading-relaxed font-mono text-[11px]">
-                        {match.keyResolution}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-between text-xs text-[#464555] pt-1">
-                      <span>Resolved by: <strong className="text-[#131b2e]">{match.author}</strong></span>
-                      <span className="font-mono text-[#059669]">MTTR: {match.timeToResolve}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* Grounded Citations Drawer / Grid */}
-          <div className="bg-white rounded-xl border border-[#dae2fd] p-5 shadow-xs">
-            <h3 className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono mb-4 flex items-center">
-              <FileText className="w-4 h-4 mr-1.5 text-[#0891b2]" />
-              Grounded Evidence Breadcrumbs ({incident.evidenceProvenance.groundedCitations.length} Citations)
-            </h3>
-
-            <div className="space-y-3">
-              {incident.evidenceProvenance.groundedCitations.map((cit) => (
-                <div
-                  key={cit.id}
-                  className="p-4 rounded-xl bg-[#faf8ff] border border-[#dae2fd] hover:border-[#0891b2] transition-colors flex flex-col md:flex-row md:items-center justify-between gap-4"
-                >
-                  <div className="space-y-1.5 max-w-3xl">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-100 text-[#006077]">
-                        {cit.type}
-                      </span>
-                      <span className="text-xs font-mono font-semibold text-[#131b2e]">
-                        {cit.source}
-                      </span>
-                      <span className="text-[11px] text-[#777587] font-mono">
-                        {cit.timestamp}
-                      </span>
-                      <span className="text-[10px] font-mono text-[#059669] font-bold bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">
-                        {cit.confidenceWeight}% Weight
-                      </span>
-                    </div>
-
-                    <h4 className="text-sm font-semibold text-[#131b2e]">
-                      {cit.title}
-                    </h4>
-
-                    <pre className="p-2.5 rounded-md bg-[#131b2e] text-[#eaedff] text-xs font-mono overflow-x-auto leading-relaxed">
-                      {cit.snippet}
-                    </pre>
-                  </div>
-
-                  <div className="shrink-0 flex items-center space-x-2">
+          {activeTab === 'evidence' && (
+            <div className="space-y-5">
+              <Card className="p-5 space-y-3">
+                <h2 className="text-sm font-semibold text-[var(--cm-text-primary)]">
+                  Grounded Evidence Citations
+                </h2>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {incident.evidenceProvenance.groundedCitations.map((cit) => (
                     <button
+                      key={cit.id}
                       onClick={() => onInspectCitation(cit)}
-                      className="flex items-center px-3 py-1.5 bg-[#f2f3ff] hover:bg-[#eaedff] text-[#006780] border border-[#76dcff] text-xs font-semibold rounded-md transition-colors"
+                      className="text-left p-3.5 rounded-lg bg-[var(--cm-bg-secondary)] hover:bg-[var(--cm-bg-elevated)] border border-[var(--cm-border)] transition-colors space-y-1.5 cursor-pointer"
                     >
-                      <Maximize2 className="w-3.5 h-3.5 mr-1.5" />
-                      <span>Inspect Raw Trace</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB CONTENT 3: TELEMETRY & SPANS */}
-      {activeTab === 'telemetry' && (
-        <div className="space-y-6">
-          <div className="bg-white rounded-xl border border-[#dae2fd] p-5 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-              <div>
-                <h3 className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono">
-                  Telemetry Correlation (Incident Window)
-                </h3>
-                <p className="text-xs text-[#777587]">
-                  P99 Latency vs Error Rate % across {incident.service} fleet
-                </p>
-              </div>
-
-              <div className="flex items-center space-x-4 text-xs font-mono">
-                <span className="flex items-center text-[#ba1a1a]">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#ba1a1a] mr-1.5" />
-                  Latency P99 (ms)
-                </span>
-                <span className="flex items-center text-[#7c3aed]">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#7c3aed] mr-1.5" />
-                  Error Rate %
-                </span>
-              </div>
-            </div>
-
-            <div className="h-44 w-full flex items-end space-x-2 pt-6 pb-2 border-b border-[#dae2fd]">
-              {incident.metricsTimeline.map((pt) => {
-                const heightPct = Math.min(100, Math.max(10, (pt.latencyP99 / 5200) * 100));
-                return (
-                  <div key={pt.time} className="flex-1 flex flex-col items-center h-full justify-end group relative">
-                    <div className="absolute -top-12 bg-[#131b2e] text-white text-[10px] font-mono p-1.5 rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-10 shadow-lg">
-                      {pt.time}: P99={pt.latencyP99}ms | Err={pt.errorRate}%
-                    </div>
-
-                    <div 
-                      className="w-full rounded-t transition-all group-hover:brightness-110"
-                      style={{ 
-                        height: `${heightPct}%`, 
-                        backgroundColor: pt.latencyP99 > 2000 ? '#ba1a1a' : pt.latencyP99 > 500 ? '#d97706' : '#4f46e5'
-                      }}
-                    />
-                    <span className="text-[10px] font-mono text-[#777587] mt-2">{pt.time}</span>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="mt-3 flex items-center justify-between text-xs font-mono text-[#464555]">
-              <span>T-0 Ingested: {incident.openedAt}</span>
-              <span>Cluster: {incident.cluster}</span>
-            </div>
-          </div>
-
-          {/* Chronological Event Stream */}
-          <div className="bg-white rounded-xl border border-[#dae2fd] p-5 shadow-xs space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h3 className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono">
-                Multi-Source Chronological Log Stream
-              </h3>
-
-              <div className="flex items-center space-x-2">
-                <label className="flex items-center text-xs text-[#3525cd] font-medium cursor-pointer mr-2">
-                  <input
-                    type="checkbox"
-                    checked={showAiOnly}
-                    onChange={(e) => setShowAiOnly(e.target.checked)}
-                    className="mr-1.5 rounded text-[#3525cd] focus:ring-[#3525cd]"
-                  />
-                  AI Correlated Spans Only
-                </label>
-
-                {['ALL', 'FATAL', 'ERROR', 'WARN', 'INFO'].map((lvl) => (
-                  <button
-                    key={lvl}
-                    onClick={() => setLogFilter(lvl)}
-                    className={`px-2.5 py-1 text-[11px] font-mono rounded ${
-                      logFilter === lvl ? 'bg-[#131b2e] text-white' : 'bg-[#f2f3ff] text-[#464555]'
-                    }`}
-                  >
-                    {lvl}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              {incident.telemetryStream
-                .filter(ev => logFilter === 'ALL' || ev.level === logFilter)
-                .filter(ev => !showAiOnly || ev.aiCorrelated)
-                .map((ev) => (
-                  <div
-                    key={ev.id}
-                    className={`p-3 rounded-lg border font-mono text-xs flex items-start space-x-3 ${
-                      ev.aiCorrelated 
-                        ? 'bg-purple-50/70 border-[#7c3aed]/40' 
-                        : 'bg-[#faf8ff] border-[#eaedff]'
-                    }`}
-                  >
-                    <span className="text-[#777587] text-[11px] whitespace-nowrap">{ev.timestamp}</span>
-
-                    <span className={`px-1.5 py-0.2 rounded text-[10px] font-bold whitespace-nowrap ${
-                      ev.level === 'FATAL' 
-                        ? 'bg-[#ffdad6] text-[#ba1a1a]'
-                        : ev.level === 'ERROR'
-                        ? 'bg-red-100 text-red-800'
-                        : ev.level === 'WARN'
-                        ? 'bg-amber-100 text-amber-800'
-                        : 'bg-[#eaedff] text-[#3525cd]'
-                    }`}>
-                      {ev.level}
-                    </span>
-
-                    <span className="text-[#464555] font-semibold text-[11px] whitespace-nowrap">
-                      [{ev.source}]
-                    </span>
-
-                    <div className="flex-1">
-                      <p className="text-[#131b2e]">{ev.message}</p>
-                      {ev.rawPayload && (
-                        <p className="mt-1 text-[10px] text-[#777587] break-all">
-                          Payload: {ev.rawPayload}
-                        </p>
-                      )}
-                    </div>
-
-                    {ev.aiCorrelated && (
-                      <span className="text-[10px] font-bold text-[#7c3aed] uppercase bg-[#e4d4ff] px-2 py-0.5 rounded whitespace-nowrap">
-                        ★ RCA Signal
-                      </span>
-                    )}
-                  </div>
-                ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* TAB CONTENT 4: RUNBOOK STUDIO */}
-      {activeTab === 'runbook' && (
-        <div className="space-y-6">
-          <div className="bg-white rounded-xl border border-[#dae2fd] p-5 shadow-xs">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div>
-                <div className="flex items-center space-x-2">
-                  <span className="font-mono font-bold text-sm bg-[#eaedff] text-[#3525cd] px-2.5 py-0.5 rounded border border-[#c3c0ff]">
-                    {incident.runbook.id}
-                  </span>
-                  <span className="text-xs font-mono text-[#059669] font-bold bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">
-                    {incident.runbook.version}
-                  </span>
-                  <span className="text-xs text-[#464555] font-mono">
-                    Estimated Time: {incident.runbook.estimatedMinutes}m
-                  </span>
-                </div>
-                <h3 className="text-lg font-bold text-[#131b2e] mt-1.5">
-                  {incident.runbook.name}
-                </h3>
-              </div>
-
-              {/* Mode switch */}
-              <div className="flex items-center space-x-2 bg-[#f2f3ff] p-1.5 rounded-lg border border-[#c7c4d8]">
-                <button
-                  disabled={isViewer}
-                  onClick={() => setRunbookMode('DRY_RUN')}
-                  className={`px-3 py-1 text-xs font-mono font-semibold rounded-md transition-all ${
-                    runbookMode === 'DRY_RUN'
-                      ? 'bg-white text-[#3525cd] shadow-xs'
-                      : 'text-[#464555] hover:text-[#131b2e]'
-                  }`}
-                >
-                  Dry-Run Simulation
-                </button>
-                <button
-                  disabled={isViewer}
-                  onClick={() => setRunbookMode('EXECUTE')}
-                  className={`px-3 py-1 text-xs font-mono font-semibold rounded-md transition-all ${
-                    runbookMode === 'EXECUTE'
-                      ? 'bg-[#ba1a1a] text-white shadow-xs'
-                      : 'text-[#464555] hover:text-[#131b2e]'
-                  }`}
-                >
-                  Live Cluster Execute
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* Interactive Steps List */}
-          <div className="space-y-4">
-            {incident.runbook.steps.map((step) => {
-              const isStepRunning = executingStepId === step.id || step.status === 'RUNNING';
-              const isCompleted = step.status === 'COMPLETED';
-
-              return (
-                <div
-                  key={step.id}
-                  className={`bg-white rounded-xl border p-5 shadow-xs transition-all ${
-                    isCompleted
-                      ? 'border-[#059669]/40 bg-emerald-50/10'
-                      : isStepRunning
-                      ? 'border-[#3525cd] ring-2 ring-[#c3c0ff]'
-                      : 'border-[#dae2fd]'
-                  }`}
-                >
-                  <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
-                    <div className="space-y-2 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="w-6 h-6 rounded-full bg-[#f2f3ff] text-[#3525cd] font-mono font-bold text-xs flex items-center justify-center border border-[#c3c0ff]">
-                          {step.stepNumber}
-                        </span>
-
-                        <h4 className="text-sm font-bold text-[#131b2e]">
-                          {step.label}
-                        </h4>
-
-                        {step.safetyGate && (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-100 text-amber-800 border border-amber-300">
-                            SAFETY GATE REQUIRED
-                          </span>
-                        )}
-
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase ${
-                          isCompleted
-                            ? 'bg-emerald-100 text-emerald-800'
-                            : isStepRunning
-                            ? 'bg-amber-100 text-amber-800 animate-pulse'
-                            : 'bg-[#eaedff] text-[#3525cd]'
-                        }`}>
-                          {step.status}
+                      <div className="flex items-center justify-between">
+                        <Badge variant="info">{cit.type}</Badge>
+                        <span className="text-[11px] font-mono text-[#4ADE80]">
+                          {Math.round(cit.confidenceWeight * 100)}% match
                         </span>
                       </div>
-
-                      <p className="text-xs text-[#464555] font-sans">
-                        {step.description}
+                      <div className="text-xs font-semibold text-[var(--cm-text-primary)]">
+                        {cit.title}
+                      </div>
+                      <p className="text-[11px] font-mono text-[var(--cm-text-muted)] line-clamp-2">
+                        {cit.snippet}
                       </p>
+                    </button>
+                  ))}
+                </div>
+              </Card>
 
-                      <pre className="p-3 rounded-lg bg-[#131b2e] text-[#eaedff] text-xs font-mono overflow-x-auto">
-                        <code>{step.command}</code>
-                      </pre>
-
-                      {step.outputLog && step.outputLog.length > 0 && (
-                        <div className="mt-2 p-3 rounded-lg bg-[#0f172a] border border-[#283044] text-[11px] font-mono text-emerald-400 space-y-1">
-                          {step.outputLog.map((line, idx) => (
-                            <div key={idx} className="leading-relaxed">
-                              {line}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="shrink-0 flex items-center space-x-2">
-                      {isCompleted ? (
-                        <span className="flex items-center text-xs font-mono font-bold text-[#059669] bg-emerald-50 px-3 py-1.5 rounded-lg border border-emerald-200">
-                          <CheckCircle2 className="w-4 h-4 mr-1 text-[#059669]" />
-                          Executed ({step.durationMs}ms)
+              <Card className="p-5 space-y-3">
+                <h2 className="text-sm font-semibold text-[var(--cm-text-primary)]">
+                  Similar Historical Incidents (Organizational Memory)
+                </h2>
+                <div className="space-y-2.5">
+                  {incident.evidenceProvenance.memoryMatches.map((m) => (
+                    <div
+                      key={m.incidentId}
+                      className="p-3.5 rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-mono text-xs font-bold text-[#818CF8]">
+                          {m.incidentId} · {m.title}
                         </span>
-                      ) : (
-                        <button
-                          disabled={isStepRunning || isViewer}
-                          onClick={() => handleExecuteStep(step)}
-                          className={`flex items-center px-4 py-2 text-xs font-bold rounded-lg transition-all ${
-                            isViewer
-                              ? 'bg-[#c7c4d8] text-[#777587] cursor-not-allowed'
-                              : isStepRunning
-                              ? 'bg-[#c7c4d8] text-[#464555] cursor-not-allowed'
-                              : runbookMode === 'EXECUTE'
-                              ? 'bg-[#ba1a1a] hover:bg-red-700 text-white shadow-xs'
-                              : 'bg-[#3525cd] hover:bg-[#4f46e5] text-white shadow-xs'
-                          }`}
-                        >
-                          <Play className="w-3.5 h-3.5 mr-1.5 fill-current" />
-                          <span>
-                            {isViewer
-                              ? 'Read-Only (Viewer)'
-                              : isStepRunning 
-                              ? 'Executing...' 
-                              : runbookMode === 'EXECUTE' 
-                              ? 'Execute in Prod' 
-                              : 'Simulate Step'}
-                          </span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* TAB CONTENT 5: POST-MORTEM & HUMAN NOTES */}
-      {activeTab === 'postmortem' && (
-        <div className="space-y-6">
-          {incident.postMortemDraft && (
-            <div className="bg-white rounded-xl border border-[#dae2fd] p-6 shadow-xs space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#eaedff]">
-                <div>
-                  <span className="text-xs font-mono font-bold text-[#7c3aed] uppercase tracking-wider block">
-                    Automated Blameless Post-Mortem
-                  </span>
-                  <h3 className="text-lg font-bold text-[#131b2e] mt-1">
-                    Post-Incident Review: {incident.id}
-                  </h3>
-                </div>
-
-                <button
-                  onClick={onOpenPostMortemModal}
-                  className="flex items-center px-3.5 py-1.5 text-xs font-semibold rounded-md bg-[#eaedff] text-[#3525cd] hover:bg-[#dad7ff] transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5 mr-1.5" />
-                  <span>Export Report (Markdown / PDF)</span>
-                </button>
-              </div>
-
-              <div>
-                <h4 className="text-xs font-mono font-bold uppercase text-[#464555]">
-                  Root Cause Summary
-                </h4>
-                <p className="mt-1.5 text-xs text-[#131b2e] leading-relaxed bg-[#faf8ff] p-3 rounded-lg border border-[#eaedff]">
-                  {incident.postMortemDraft.rootCauseAnalysis}
-                </p>
-              </div>
-
-              <div>
-                <h4 className="text-xs font-mono font-bold uppercase text-[#464555]">
-                  Chronological Incident Timeline
-                </h4>
-                <p className="mt-1.5 text-xs font-mono text-[#464555] bg-[#f2f3ff] p-3 rounded-lg border border-[#dae2fd]">
-                  {incident.postMortemDraft.timelineSummary}
-                </p>
-              </div>
-
-              <div>
-                <h4 className="text-xs font-mono font-bold uppercase text-[#464555] mb-2">
-                  Systemic Action Items & Architectural Remediation
-                </h4>
-                <div className="space-y-2">
-                  {incident.postMortemDraft.preventionItems.map((item, idx) => (
-                    <div key={idx} className="flex items-start space-x-2.5 text-xs text-[#131b2e]">
-                      <span className="w-5 h-5 rounded-full bg-[#eaedff] text-[#3525cd] font-mono font-bold flex items-center justify-center shrink-0 text-[10px]">
-                        {idx + 1}
-                      </span>
-                      <span className="leading-snug">{item}</span>
+                        <Badge variant="primary">{m.similarityScore}% similarity</Badge>
+                      </div>
+                      <p className="text-xs text-[var(--cm-text-secondary)]">
+                        Resolution: {m.keyResolution}
+                      </p>
+                      <div className="text-[11px] font-mono text-[var(--cm-text-muted)]">
+                        Resolved {m.resolvedDate} in {m.timeToResolve} by {m.author}
+                      </div>
                     </div>
                   ))}
                 </div>
-              </div>
+              </Card>
             </div>
           )}
 
-          {/* Collaborative Human Notes Feed */}
-          <div className="bg-white rounded-xl border border-[#dae2fd] p-6 shadow-xs space-y-4">
-            <h3 className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono">
-              Human-in-the-Loop Operator Journal
-            </h3>
-
-            <div className="space-y-3">
-              {incident.humanNotes.map((note) => (
-                <div key={note.id} className="p-3.5 rounded-lg bg-[#faf8ff] border border-[#eaedff] flex items-start space-x-3">
-                  <img
-                    src={note.avatar}
-                    alt={note.author}
-                    className="w-8 h-8 rounded-full border border-[#dae2fd] object-cover shrink-0"
-                  />
-                  <div className="flex-1 space-y-1">
-                    <div className="flex items-center justify-between text-xs font-mono">
-                      <span className="font-bold text-[#131b2e]">{note.author} ({note.role})</span>
-                      <span className="text-[#777587]">{note.time}</span>
+          {activeTab === 'telemetry' && (
+            <div className="space-y-5">
+              {/* Metrics Summary */}
+              <Card className="p-5 space-y-3">
+                <h2 className="text-sm font-semibold text-[var(--cm-text-primary)]">
+                  Metrics Timeline (Error Rate & P99 Latency)
+                </h2>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  {incident.metricsTimeline.slice(-4).map((pt) => (
+                    <div
+                      key={pt.time}
+                      className="p-3 rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] font-mono text-xs"
+                    >
+                      <div className="text-[10px] text-[var(--cm-text-muted)]">{pt.time}</div>
+                      <div className="mt-1 text-[#F87171] font-bold">Err: {pt.errorRate}%</div>
+                      <div className="text-[#38BDF8]">P99: {pt.latencyP99}ms</div>
+                      <div className="text-[var(--cm-text-secondary)]">CPU: {pt.cpuLoad}%</div>
                     </div>
-                    <p className="text-xs text-[#464555] font-sans leading-relaxed">
-                      {note.text}
-                    </p>
+                  ))}
+                </div>
+              </Card>
+
+              {/* Logs & Traces */}
+              <Card className="p-5 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-sm font-semibold text-[var(--cm-text-primary)]">
+                    Correlated Logs & Traces
+                  </h2>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="relative">
+                      <Search className="w-3 h-3 text-[var(--cm-text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        value={logSearch}
+                        onChange={(e) => setLogSearch(e.target.value)}
+                        placeholder="Filter logs..."
+                        className="pl-7 pr-2.5 py-1 rounded-md bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] text-xs text-[var(--cm-text-primary)]"
+                      />
+                    </div>
+                    <select
+                      value={logFilter}
+                      onChange={(e) => setLogFilter(e.target.value)}
+                      className="rounded-md bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] px-2 py-1 text-xs text-[var(--cm-text-primary)]"
+                    >
+                      <option value="ALL">All Levels</option>
+                      <option value="FATAL">FATAL</option>
+                      <option value="ERROR">ERROR</option>
+                      <option value="WARN">WARN</option>
+                      <option value="INFO">INFO</option>
+                    </select>
+                    <label className="flex items-center gap-1.5 text-xs text-[var(--cm-text-secondary)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={showAiOnly}
+                        onChange={(e) => setShowAiOnly(e.target.checked)}
+                        className="accent-[#6366F1]"
+                      />
+                      AI Correlated
+                    </label>
                   </div>
+                </div>
+
+                <div className="space-y-2 max-h-[420px] overflow-y-auto font-mono text-xs">
+                  {filteredLogs.map((ev) => (
+                    <div
+                      key={ev.id}
+                      className="p-3 rounded-lg bg-[#090D16] border border-[var(--cm-border)] space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Badge
+                            variant={
+                              ev.level === 'FATAL' || ev.level === 'ERROR'
+                                ? 'danger'
+                                : ev.level === 'WARN'
+                                ? 'warning'
+                                : 'info'
+                            }
+                          >
+                            {ev.level}
+                          </Badge>
+                          <span className="text-[#38BDF8]">{ev.source}</span>
+                          {ev.aiCorrelated && <Badge variant="primary">AI Correlated</Badge>}
+                        </div>
+                        <span className="text-[10px] text-[#64748B]">{ev.timestamp}</span>
+                      </div>
+                      <div className="text-[#E2E8F0]">{ev.message}</div>
+                      {ev.rawPayload && (
+                        <pre className="text-[10px] text-[#94A3B8] overflow-x-auto pt-1">
+                          {ev.rawPayload}
+                        </pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </Card>
+            </div>
+          )}
+
+          {activeTab === 'runbook' && (
+            <Card className="p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-semibold text-[var(--cm-text-primary)]">
+                    {incident.runbook.name} ({incident.runbook.id})
+                  </h2>
+                  <p className="text-[11px] font-mono text-[var(--cm-text-muted)]">
+                    Version {incident.runbook.version} · Est {incident.runbook.estimatedMinutes}m · Risk {incident.runbook.riskLevel}
+                  </p>
+                </div>
+
+                <div className="flex items-center gap-1 p-1 rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)]">
+                  <button
+                    onClick={() => setRunbookMode('DRY_RUN')}
+                    className={`px-2.5 py-1 rounded text-[11px] font-mono font-semibold cursor-pointer ${
+                      runbookMode === 'DRY_RUN'
+                        ? 'bg-[#6366F1] text-white'
+                        : 'text-[var(--cm-text-secondary)]'
+                    }`}
+                  >
+                    DRY RUN
+                  </button>
+                  <button
+                    onClick={() => setRunbookMode('EXECUTE')}
+                    disabled={isViewer}
+                    className={`px-2.5 py-1 rounded text-[11px] font-mono font-semibold cursor-pointer disabled:opacity-40 ${
+                      runbookMode === 'EXECUTE'
+                        ? 'bg-[#EF4444] text-white'
+                        : 'text-[var(--cm-text-secondary)]'
+                    }`}
+                  >
+                    LIVE EXECUTE
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-3">
+                {incident.runbook.steps.map((step) => (
+                  <div
+                    key={step.id}
+                    className="p-4 rounded-xl bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] space-y-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="w-6 h-6 rounded-md bg-[#6366F1]/15 text-[#818CF8] font-mono text-xs font-bold flex items-center justify-center">
+                          {step.stepNumber}
+                        </span>
+                        <span className="text-xs font-semibold text-[var(--cm-text-primary)]">
+                          {step.label}
+                        </span>
+                        {step.safetyGate && <Badge variant="warning">Safety Gate</Badge>}
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <Badge
+                          variant={
+                            step.status === 'COMPLETED'
+                              ? 'success'
+                              : step.status === 'RUNNING'
+                              ? 'primary'
+                              : 'neutral'
+                          }
+                        >
+                          {step.status}
+                        </Badge>
+                        {!isViewer && step.status !== 'COMPLETED' && (
+                          <Button
+                            variant="primary"
+                            size="sm"
+                            loading={executingStepId === step.id}
+                            onClick={() => handleExecuteStep(step)}
+                          >
+                            <Play className="w-3 h-3" />
+                            <span>{runbookMode === 'DRY_RUN' ? 'Simulate' : 'Execute'}</span>
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    <p className="text-xs text-[var(--cm-text-secondary)]">{step.description}</p>
+                    <pre className="p-2.5 rounded-lg bg-[#090D16] border border-[var(--cm-border)] text-[11px] font-mono text-[#38BDF8] overflow-x-auto">
+                      $ {step.command}
+                    </pre>
+
+                    {step.outputLog && step.outputLog.length > 0 && (
+                      <pre className="p-2.5 rounded-lg bg-[#090D16] border border-[var(--cm-border)] text-[11px] font-mono text-[#4ADE80] overflow-x-auto space-y-0.5">
+                        {step.outputLog.join('\n')}
+                      </pre>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
+          {activeTab === 'resolution' && (
+            <Card className="p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-sm font-semibold text-[var(--cm-text-primary)]">
+                  Resolution Summary & Post-Mortem
+                </h2>
+                <Button variant="primary" size="sm" onClick={onOpenPostMortemModal}>
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>Generate AI Post-Mortem</span>
+                </Button>
+              </div>
+
+              <div className="space-y-2">
+                <label className="text-xs font-medium text-[var(--cm-text-secondary)]">
+                  Official Resolution Summary
+                </label>
+                <textarea
+                  rows={4}
+                  disabled={isViewer}
+                  value={resolutionDraft}
+                  onChange={(e) => setResolutionDraft(e.target.value)}
+                  placeholder="Document final root cause verification, mitigation applied, and customer impact window..."
+                  className="w-full rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] p-3 text-xs text-[var(--cm-text-primary)] focus:outline-none focus:border-[#6366F1]"
+                />
+                {!isViewer && (
+                  <Button variant="secondary" size="sm" onClick={handleSaveResolution}>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[#22C55E]" />
+                    <span>Save Resolution Summary</span>
+                  </Button>
+                )}
+              </div>
+            </Card>
+          )}
+        </div>
+
+        {/* Right Column: Timeline, Blast Radius & Collaboration */}
+        <div className="space-y-5">
+          {/* Incident Timeline */}
+          <Card className="p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-[var(--cm-text-primary)] flex items-center gap-2">
+              <GitBranch className="w-4 h-4 text-[#6366F1]" />
+              Causality & Incident Timeline
+            </h2>
+            <div className="space-y-3">
+              {incident.cognitiveSynthesis.causalityFlow.map((item) => (
+                <div
+                  key={item.step}
+                  className="pl-3 border-l-2 border-[#6366F1]/40 space-y-0.5 text-xs"
+                >
+                  <div className="font-mono text-[10px] text-[#38BDF8]">
+                    STEP {item.step} · {item.actor}
+                  </div>
+                  <div className="font-semibold text-[var(--cm-text-primary)]">{item.action}</div>
+                  <div className="text-[11px] text-[var(--cm-text-secondary)]">{item.impact}</div>
+                </div>
+              ))}
+            </div>
+          </Card>
+
+          {/* Blast Radius */}
+          <Card className="p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-[var(--cm-text-primary)] flex items-center gap-2">
+              <Layers className="w-4 h-4 text-[#EF4444]" />
+              Blast Radius & Affected Services
+            </h2>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div className="p-2.5 rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)]">
+                <div className="text-[10px] text-[var(--cm-text-muted)]">Traffic Impact</div>
+                <div className="font-mono font-bold text-[#F87171]">
+                  {incident.blastRadius.pctTraffic}%
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)]">
+                <div className="text-[10px] text-[var(--cm-text-muted)]">Revenue / Hr</div>
+                <div className="font-mono font-bold text-[#FBBF24]">
+                  {incident.blastRadius.revenueImpactPerHour}
+                </div>
+              </div>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {incident.blastRadius.downstreamServices.map((svc) => (
+                <Badge key={svc} variant="neutral">
+                  {svc}
+                </Badge>
+              ))}
+            </div>
+          </Card>
+
+          {/* Collaboration Comments */}
+          <Card className="p-5 space-y-3">
+            <h2 className="text-sm font-semibold text-[var(--cm-text-primary)] flex items-center gap-2">
+              <MessageSquare className="w-4 h-4 text-[#38BDF8]" />
+              Engineering Notes ({incident.humanNotes.length})
+            </h2>
+
+            <div className="space-y-2.5 max-h-60 overflow-y-auto">
+              {incident.humanNotes.map((note) => (
+                <div
+                  key={note.id}
+                  className="p-3 rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] space-y-1 text-xs"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="font-semibold text-[var(--cm-text-primary)]">
+                      {note.author}
+                    </span>
+                    <span className="text-[10px] font-mono text-[var(--cm-text-muted)]">
+                      {note.time}
+                    </span>
+                  </div>
+                  <p className="text-[var(--cm-text-secondary)] leading-relaxed">{note.text}</p>
                 </div>
               ))}
             </div>
 
-            {/* Note input */}
-            <form onSubmit={handleAddNote} className="pt-2 flex items-center space-x-2">
-              <input
-                type="text"
-                disabled={isViewer}
-                placeholder={isViewer ? 'Read-only mode (viewers cannot log notes)' : 'Log an observation, runbook verification, or override...'}
-                value={newNote}
-                onChange={(e) => setNewNote(e.target.value)}
-                className="flex-1 px-3 py-2 bg-[#f2f3ff] border border-[#c7c4d8] rounded-lg text-xs text-[#131b2e] placeholder-[#777587] disabled:opacity-50 focus:ring-2 focus:ring-[#3525cd]"
-              />
-              <button
-                type="submit"
-                disabled={isViewer || !newNote.trim()}
-                className="px-4 py-2 bg-[#3525cd] text-white font-semibold text-xs rounded-lg hover:bg-[#4f46e5] disabled:opacity-50 disabled:cursor-not-allowed flex items-center space-x-1.5 transition-colors shrink-0"
-              >
-                <Send className="w-3.5 h-3.5" />
-                <span>Log Note</span>
-              </button>
-            </form>
-          </div>
+            {!isViewer && (
+              <form onSubmit={handleAddNote} className="flex gap-2 pt-2 border-t border-[var(--cm-border)]">
+                <input
+                  value={newNote}
+                  onChange={(e) => setNewNote(e.target.value)}
+                  placeholder="Add investigation note..."
+                  className="flex-1 rounded-lg bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] px-3 py-1.5 text-xs text-[var(--cm-text-primary)] focus:outline-none focus:border-[#6366F1]"
+                />
+                <Button type="submit" variant="primary" size="sm">
+                  <Send className="w-3.5 h-3.5" />
+                </Button>
+              </form>
+            )}
+          </Card>
         </div>
-      )}
+      </div>
 
       {/* Safety Gate Confirmation Modal */}
       {safetyGateModalStep && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl max-w-lg w-full p-6 shadow-2xl border border-red-200 space-y-4">
-            <div className="flex items-center space-x-3 text-[#ba1a1a]">
-              <AlertTriangle className="w-6 h-6" />
-              <h3 className="text-base font-bold">Safety Gate Approval Required</h3>
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <Card elevated className="max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center gap-3 text-[#FBBF24]">
+              <AlertTriangle className="w-6 h-6 shrink-0" />
+              <div>
+                <h3 className="text-sm font-bold text-[var(--cm-text-primary)]">
+                  Production Safety Gate Required
+                </h3>
+                <p className="text-xs text-[var(--cm-text-secondary)]">
+                  Step {safetyGateModalStep.stepNumber}: {safetyGateModalStep.label}
+                </p>
+              </div>
             </div>
-            
-            <p className="text-xs text-[#464555] leading-relaxed">
-              Step <strong className="text-[#131b2e]">{safetyGateModalStep.stepNumber}: {safetyGateModalStep.label}</strong> executes a live cluster mutation on production infrastructure.
-            </p>
-
-            <div className="p-3 rounded-lg bg-[#0f172a] text-[#eaedff] font-mono text-xs overflow-x-auto">
-              <code>{safetyGateModalStep.command}</code>
-            </div>
-
-            <div className="bg-amber-50 p-3 rounded-lg border border-amber-200 text-xs text-amber-900 font-medium">
-              Verified by CaseMind Autonomous Safety Check: Risk level is <strong>LOW</strong> (Zero pod drops guaranteed by maxSurge=25%, maxUnavailable=0).
-            </div>
-
-            {!(currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER') ? (
-              <div className="p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-[#ba1a1a] flex items-center space-x-2">
-                <AlertTriangle className="w-4 h-4 text-[#ba1a1a] shrink-0" />
-                <span>
-                  <strong>Access Restricted:</strong> Production safety gate authorization requires a <strong>MANAGER</strong> or <strong>ADMIN</strong> role. Your active role is <strong>{currentUser.role}</strong>. Please request approval from an Incident Manager.
-                </span>
+            <pre className="p-3 rounded-lg bg-[#090D16] border border-[var(--cm-border)] text-[11px] font-mono text-[#38BDF8] overflow-x-auto">
+              {safetyGateModalStep.command}
+            </pre>
+            {!canApproveSafetyGate ? (
+              <div className="p-3 rounded-lg bg-[#EF4444]/15 border border-[#EF4444]/30 text-xs text-[#F87171]">
+                Insufficient role clearance: MANAGER or ADMIN role is required to approve live production mutations.
               </div>
             ) : (
-              <div className="bg-emerald-50 p-3 rounded-lg border border-emerald-200 text-xs text-emerald-900 font-medium flex items-center space-x-2">
-                <CheckCircle2 className="w-4 h-4 text-[#059669] shrink-0" />
-                <span>
-                  Authorized by active <strong>{currentUser.role}</strong> session ({currentUser.name}).
-                </span>
+              <div className="flex items-center justify-end gap-2">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setSafetyGateModalStep(null)}
+                >
+                  Cancel
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => proceedStepExecution(safetyGateModalStep.id)}
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  Approve & Execute
+                </Button>
               </div>
             )}
-
-            <div className="flex items-center justify-end space-x-3 pt-2">
-              <button
-                onClick={() => setSafetyGateModalStep(null)}
-                className="px-4 py-2 text-xs font-semibold text-[#464555] hover:bg-[#f2f3ff] rounded-lg"
-              >
-                Cancel
-              </button>
-              <button
-                disabled={!(currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER')}
-                onClick={() => proceedStepExecution(safetyGateModalStep.id)}
-                className="px-4 py-2 text-xs font-bold text-white bg-[#ba1a1a] hover:bg-red-700 disabled:opacity-40 disabled:cursor-not-allowed rounded-lg shadow-sm"
-              >
-                Confirm & Execute in Production
-              </button>
-            </div>
-          </div>
+          </Card>
         </div>
       )}
     </div>

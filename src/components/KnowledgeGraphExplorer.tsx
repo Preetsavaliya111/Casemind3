@@ -1,336 +1,428 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { MOCK_GRAPH_NODES, MOCK_GRAPH_EDGES } from '../data/mockIncidents';
-import { GraphNode, GraphEdge } from '../types';
-import { 
-  Network, 
-  Search, 
-  Layers, 
-  GitBranch, 
-  Database, 
-  FileText, 
-  Sparkles,
-  Zap,
-  Info,
-  Box
+import { GraphEdge, GraphNode, Incident, KnowledgeArticle } from '../types';
+import {
+  Network,
+  Search,
+  ZoomIn,
+  ZoomOut,
+  RotateCcw,
+  Box,
+  GitBranch,
+  ArrowRight,
+  ExternalLink,
 } from 'lucide-react';
 import { ThreeMemoryScene } from './ThreeMemoryScene';
+import { Badge, Button, Card, Input, Select } from './ui';
 
-export const KnowledgeGraphExplorer: React.FC = () => {
-  const [selectedNode, setSelectedNode] = useState<GraphNode | null>(MOCK_GRAPH_NODES[0]);
+interface KnowledgeGraphExplorerProps {
+  incidents?: Incident[];
+  knowledgeArticles?: KnowledgeArticle[];
+  onSelectIncident?: (id: string) => void;
+}
+
+export const KnowledgeGraphExplorer: React.FC<KnowledgeGraphExplorerProps> = ({
+  incidents = [],
+  knowledgeArticles = [],
+  onSelectIncident,
+}) => {
   const [nodeFilter, setNodeFilter] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [graphMode, setGraphMode] = useState<'3D' | '2D'>('3D');
+  const [graphMode, setGraphMode] = useState<'2D' | '3D'>('3D');
+  const [zoom, setZoom] = useState<number>(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDragging, setIsDragging] = useState(false);
+  const [dragStart, setDragStart] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
 
-  const filteredNodes = MOCK_GRAPH_NODES.filter(node => {
-    const matchesFilter = nodeFilter === 'ALL' || node.type === nodeFilter;
-    const matchesSearch = node.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      (node.metadata && node.metadata.toLowerCase().includes(searchQuery.toLowerCase()));
-    return matchesFilter && matchesSearch;
-  });
+  // Build unified graph from real incidents, KB articles, deployments, and core topology
+  const { nodes, edges } = useMemo(() => {
+    const nodeMap = new Map<string, GraphNode>();
+    const edgeList: GraphEdge[] = [...MOCK_GRAPH_EDGES];
+
+    for (const n of MOCK_GRAPH_NODES) {
+      nodeMap.set(n.id, n);
+    }
+
+    // Add live incident, service, runbook, and deployment nodes
+    incidents.forEach((inc, idx) => {
+      if (!nodeMap.has(inc.id)) {
+        nodeMap.set(inc.id, {
+          id: inc.id,
+          name: `${inc.id}: ${inc.title.slice(0, 28)}`,
+          type: 'INCIDENT',
+          severity: inc.severity.startsWith('P0')
+            ? 'CRITICAL'
+            : inc.severity.startsWith('P1')
+            ? 'WARN'
+            : 'HEALTHY',
+          x: 150 + (idx % 3) * 220,
+          y: 120 + Math.floor(idx / 3) * 140,
+          metadata: `${inc.severity} · ${inc.status} · ${inc.service}`,
+        });
+      }
+
+      const svcId = `svc-${inc.service}`;
+      if (!nodeMap.has(svcId)) {
+        nodeMap.set(svcId, {
+          id: svcId,
+          name: inc.service,
+          type: 'SERVICE',
+          severity: inc.status === 'RESOLVED' ? 'HEALTHY' : 'WARN',
+          x: 240 + (idx % 3) * 200,
+          y: 260 + Math.floor(idx / 3) * 110,
+          metadata: `Cluster: ${inc.cluster}`,
+        });
+      }
+      edgeList.push({ from: inc.id, to: svcId, label: 'IMPACTS', highlighted: inc.status !== 'RESOLVED' });
+
+      const rbId = inc.runbook.id;
+      if (!nodeMap.has(rbId)) {
+        nodeMap.set(rbId, {
+          id: rbId,
+          name: inc.runbook.name,
+          type: 'RUNBOOK',
+          severity: 'HEALTHY',
+          x: 420 + (idx % 2) * 180,
+          y: 340 + idx * 50,
+          metadata: `v${inc.runbook.version} · Risk ${inc.runbook.riskLevel}`,
+        });
+      }
+      edgeList.push({ from: rbId, to: inc.id, label: 'MITIGATES' });
+
+      const depId = `dep-${inc.cluster}`;
+      if (!nodeMap.has(depId)) {
+        nodeMap.set(depId, {
+          id: depId,
+          name: `deploy/${inc.cluster}`,
+          type: 'DEPLOYMENT',
+          severity: 'HEALTHY',
+          x: 100 + idx * 140,
+          y: 410,
+          metadata: `Kubernetes Cluster ${inc.cluster}`,
+        });
+      }
+      edgeList.push({ from: svcId, to: depId, label: 'RUNS_ON' });
+    });
+
+    // Add Knowledge Document nodes
+    knowledgeArticles.slice(0, 6).forEach((art, idx) => {
+      if (!nodeMap.has(art.id)) {
+        nodeMap.set(art.id, {
+          id: art.id,
+          name: art.title.slice(0, 32),
+          type: 'KNOWLEDGE',
+          severity: 'HEALTHY',
+          x: 560 + (idx % 2) * 180,
+          y: 120 + idx * 70,
+          metadata: `${art.category} · ${art.tags.join(', ')}`,
+        });
+      }
+      art.relatedIncidents.forEach((relInc) => {
+        if (nodeMap.has(relInc)) {
+          edgeList.push({ from: art.id, to: relInc, label: 'DOCUMENTS' });
+        }
+      });
+    });
+
+    return { nodes: Array.from(nodeMap.values()), edges: edgeList };
+  }, [incidents, knowledgeArticles]);
+
+  const [selectedNodeId, setSelectedNodeId] = useState<string>(nodes[0]?.id || '');
+
+  const filteredNodes = useMemo(
+    () =>
+      nodes.filter((node) => {
+        const matchesFilter = nodeFilter === 'ALL' || node.type === nodeFilter;
+        const q = searchQuery.trim().toLowerCase();
+        const matchesSearch =
+          !q ||
+          node.name.toLowerCase().includes(q) ||
+          node.id.toLowerCase().includes(q) ||
+          (node.metadata && node.metadata.toLowerCase().includes(q));
+        return matchesFilter && matchesSearch;
+      }),
+    [nodes, nodeFilter, searchQuery]
+  );
+
+  const selectedNode = nodes.find((n) => n.id === selectedNodeId) || filteredNodes[0] || null;
+
+  const connectedEdges = useMemo(() => {
+    if (!selectedNode) return [];
+    return edges.filter((e) => e.from === selectedNode.id || e.to === selectedNode.id);
+  }, [edges, selectedNode]);
 
   const getNodeColor = (node: GraphNode) => {
-    if (node.type === 'INCIDENT') return '#ba1a1a';
-    if (node.type === 'DATABASE') return '#0891b2';
-    if (node.type === 'RUNBOOK') return '#059669';
-    return '#4f46e5';
+    switch (node.type) {
+      case 'INCIDENT':
+        return '#EF4444';
+      case 'SERVICE':
+        return '#6366F1';
+      case 'RUNBOOK':
+        return '#22C55E';
+      case 'KNOWLEDGE':
+        return '#38BDF8';
+      case 'DEPLOYMENT':
+        return '#F59E0B';
+      case 'DATABASE':
+        return '#06B6D4';
+      default:
+        return '#94A3B8';
+    }
   };
 
   return (
-    <div className="space-y-6">
-      {/* Top Banner */}
-      <div className="bg-white rounded-xl border border-[#dae2fd] p-5 shadow-xs">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div>
-            <div className="flex items-center space-x-2">
-              <span className="p-1.5 rounded-lg bg-cyan-100 text-[#006077]">
-                <Network className="w-5 h-5 text-[#0891b2]" />
-              </span>
-              <h2 className="text-lg font-bold text-[#131b2e]">
-                Organizational Memory & Dependency Topology Graph
-              </h2>
-            </div>
-            <p className="mt-1 text-xs text-[#464555]">
-              Real-time causal graph linking live telemetry, historical incidents (vector embeddings), service mesh dependencies, and verified runbooks.
-            </p>
-          </div>
-
-          {/* View mode switcher and Filter pills */}
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center p-1 bg-[#eaedff] rounded-lg border border-[#c3c0ff]">
-              <button
-                onClick={() => setGraphMode('3D')}
-                className={`px-3 py-1 text-xs font-mono font-semibold rounded-md transition-all flex items-center gap-1.5 ${
-                  graphMode === '3D'
-                    ? 'bg-[#3525cd] text-white shadow-xs'
-                    : 'text-[#464555] hover:text-[#131b2e]'
-                }`}
-              >
-                <Box className="w-3.5 h-3.5" />
-                3D Spatial Graph
-              </button>
-              <button
-                onClick={() => setGraphMode('2D')}
-                className={`px-3 py-1 text-xs font-mono font-semibold rounded-md transition-all flex items-center gap-1.5 ${
-                  graphMode === '2D'
-                    ? 'bg-[#3525cd] text-white shadow-xs'
-                    : 'text-[#464555] hover:text-[#131b2e]'
-                }`}
-              >
-                <Layers className="w-3.5 h-3.5" />
-                2D Topo Schema
-              </button>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-1">
-              {['ALL', 'SERVICE', 'DATABASE', 'INCIDENT', 'RUNBOOK'].map(type => (
-                <button
-                  key={type}
-                  onClick={() => setNodeFilter(type)}
-                  className={`px-2 py-1 text-xs font-mono rounded-md transition-colors ${
-                    nodeFilter === type 
-                      ? 'bg-[#131b2e] text-white' 
-                      : 'bg-[#f2f3ff] text-[#464555] hover:bg-[#eaedff]'
-                  }`}
-                >
-                  {type}
-                </button>
-              ))}
-            </div>
-          </div>
+    <div className="space-y-5">
+      {/* Header & Controls */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--cm-text-primary)] flex items-center gap-2">
+            <Network className="w-5 h-5 text-[#6366F1]" />
+            Organizational Memory Graph
+          </h1>
+          <p className="text-xs text-[var(--cm-text-secondary)] mt-0.5">
+            {nodes.length} nodes · {edges.length} relationships across incidents, services, runbooks, deployments & knowledge docs.
+          </p>
         </div>
 
-        {/* Search bar */}
-        <div className="mt-4 relative">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[#777587]" />
-          <input
-            type="text"
-            placeholder="Search organizational memory by microservice, failure pattern, or runbook..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-4 py-2 bg-[#f2f3ff] border border-[#c7c4d8] rounded-lg text-xs text-[#131b2e] placeholder-[#777587] focus:ring-2 focus:ring-[#3525cd] focus:bg-white transition-all font-mono"
-          />
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative w-56">
+            <Search className="w-3.5 h-3.5 text-[var(--cm-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search nodes..."
+              className="pl-8"
+            />
+          </div>
+
+          <Select
+            value={nodeFilter}
+            onChange={(e) => setNodeFilter(e.target.value)}
+            aria-label="Filter node type"
+          >
+            <option value="ALL">All Types ({nodes.length})</option>
+            <option value="INCIDENT">Incidents</option>
+            <option value="SERVICE">Services</option>
+            <option value="RUNBOOK">Runbooks</option>
+            <option value="KNOWLEDGE">Knowledge Docs</option>
+            <option value="DEPLOYMENT">Deployments</option>
+            <option value="DATABASE">Databases</option>
+          </Select>
+
+          <div className="flex items-center p-1 rounded-lg bg-[var(--cm-bg-card)] border border-[var(--cm-border)]">
+            <button
+              onClick={() => setGraphMode('3D')}
+              className={`px-2.5 py-1 rounded text-xs font-mono font-semibold cursor-pointer ${
+                graphMode === '3D' ? 'bg-[#6366F1] text-white' : 'text-[var(--cm-text-secondary)]'
+              }`}
+            >
+              3D WebGL
+            </button>
+            <button
+              onClick={() => setGraphMode('2D')}
+              className={`px-2.5 py-1 rounded text-xs font-mono font-semibold cursor-pointer ${
+                graphMode === '2D' ? 'bg-[#6366F1] text-white' : 'text-[var(--cm-text-secondary)]'
+              }`}
+            >
+              2D Topology
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Main Graph Canvas and Inspector Layout */}
-      {graphMode === '3D' ? (
-        <ThreeMemoryScene
-          heightClass="h-[640px]"
-          onSelectNode={(nodeId) => {
-            const match = MOCK_GRAPH_NODES.find(n => n.id === nodeId);
-            if (match) setSelectedNode(match);
-          }}
-        />
-      ) : (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          {/* SVG Graph Viewport */}
-          <div className="lg:col-span-2 bg-white rounded-xl border border-[#dae2fd] p-4 shadow-xs relative overflow-hidden min-h-[480px]">
-            <div className="absolute top-4 left-4 z-10 flex items-center space-x-2 text-xs font-mono bg-[#131b2e] text-[#dad7ff] px-3 py-1.5 rounded-lg shadow-sm">
-              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
-              <span>Interactive 2D Schema · Click node to inspect</span>
+      {/* Main Split: Graph Canvas + Details Panel */}
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
+        <Card className="xl:col-span-2 overflow-hidden flex flex-col">
+          {/* Canvas Toolbar */}
+          <div className="px-4 py-2.5 border-b border-[var(--cm-border)] bg-[var(--cm-bg-secondary)] flex items-center justify-between text-xs">
+            <div className="flex items-center gap-3 flex-wrap">
+              {[
+                { label: 'Incident', color: '#EF4444' },
+                { label: 'Service', color: '#6366F1' },
+                { label: 'Runbook', color: '#22C55E' },
+                { label: 'Knowledge', color: '#38BDF8' },
+                { label: 'Deployment', color: '#F59E0B' },
+              ].map((item) => (
+                <span key={item.label} className="flex items-center gap-1.5 text-[11px] text-[var(--cm-text-secondary)]">
+                  <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: item.color }} />
+                  {item.label}
+                </span>
+              ))}
             </div>
 
-          {/* SVG Canvas */}
-          <svg className="w-full h-[450px] select-none" viewBox="0 0 850 420">
-            <defs>
-              <marker
-                id="arrow"
-                viewBox="0 0 10 10"
-                refX="22"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#777587" />
-              </marker>
-              <marker
-                id="arrow-active"
-                viewBox="0 0 10 10"
-                refX="22"
-                refY="5"
-                markerWidth="6"
-                markerHeight="6"
-                orient="auto-start-reverse"
-              >
-                <path d="M 0 0 L 10 5 L 0 10 z" fill="#7c3aed" />
-              </marker>
-            </defs>
-
-            {/* Background grid pattern */}
-            <pattern id="grid" width="30" height="30" patternUnits="userSpaceOnUse">
-              <path d="M 30 0 L 0 0 0 30" fill="none" stroke="#f2f3ff" strokeWidth="1" />
-            </pattern>
-            <rect width="100%" height="100%" fill="url(#grid)" />
-
-            {/* Edges */}
-            {MOCK_GRAPH_EDGES.map((edge, idx) => {
-              const sourceNode = MOCK_GRAPH_NODES.find(n => n.id === edge.from);
-              const targetNode = MOCK_GRAPH_NODES.find(n => n.id === edge.to);
-              if (!sourceNode || !targetNode) return null;
-
-              const isHighlighted = edge.highlighted || (selectedNode && (selectedNode.id === edge.from || selectedNode.id === edge.to));
-
-              return (
-                <g key={idx}>
-                  <line
-                    x1={sourceNode.x}
-                    y1={sourceNode.y}
-                    x2={targetNode.x}
-                    y2={targetNode.y}
-                    stroke={isHighlighted ? '#7c3aed' : '#c7c4d8'}
-                    strokeWidth={isHighlighted ? '2.5' : '1.5'}
-                    strokeDasharray={edge.label.includes('similarity') ? '4 4' : undefined}
-                    markerEnd={isHighlighted ? 'url(#arrow-active)' : 'url(#arrow)'}
-                    className="transition-all"
-                  />
-                  {/* Label */}
-                  <text
-                    x={(sourceNode.x + targetNode.x) / 2}
-                    y={(sourceNode.y + targetNode.y) / 2 - 6}
-                    fill={isHighlighted ? '#5c00ca' : '#777587'}
-                    fontSize="9"
-                    fontFamily="JetBrains Mono"
-                    textAnchor="middle"
-                    className="bg-white px-1"
-                  >
-                    {edge.label}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* Nodes */}
-            {filteredNodes.map((node) => {
-              const isSelected = selectedNode?.id === node.id;
-              const nodeColor = getNodeColor(node);
-
-              return (
-                <g
-                  key={node.id}
-                  transform={`translate(${node.x}, ${node.y})`}
-                  onClick={() => setSelectedNode(node)}
-                  className="cursor-pointer group"
+            {graphMode === '2D' && (
+              <div className="flex items-center gap-1">
+                <Button variant="ghost" size="sm" onClick={() => setZoom((z) => Math.min(2, z + 0.2))}>
+                  <ZoomIn className="w-3.5 h-3.5" />
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => setZoom((z) => Math.max(0.5, z - 0.2))}>
+                  <ZoomOut className="w-3.5 h-3.5" />
+                </Button>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setZoom(1);
+                    setPan({ x: 0, y: 0 });
+                  }}
                 >
-                  {/* Pulse ring if critical */}
-                  {node.severity === 'CRITICAL' && (
-                    <circle
-                      r="24"
-                      fill="none"
-                      stroke="#ba1a1a"
-                      strokeWidth="1.5"
-                      opacity="0.4"
-                      className="animate-ping"
-                    />
-                  )}
-
-                  {/* Outer circle */}
-                  <circle
-                    r="18"
-                    fill={isSelected ? nodeColor : '#ffffff'}
-                    stroke={nodeColor}
-                    strokeWidth={isSelected ? '3' : '2'}
-                    className="transition-all group-hover:scale-110 shadow-md"
-                  />
-
-                  {/* Inner icon symbol */}
-                  <text
-                    textAnchor="middle"
-                    dy="4"
-                    fill={isSelected ? '#ffffff' : nodeColor}
-                    fontSize="11"
-                    fontFamily="JetBrains Mono"
-                    fontWeight="bold"
-                  >
-                    {node.type[0]}
-                  </text>
-
-                  {/* Node Name Label */}
-                  <text
-                    textAnchor="middle"
-                    y="32"
-                    fill="#131b2e"
-                    fontSize="10"
-                    fontFamily="JetBrains Mono"
-                    fontWeight="600"
-                    className="bg-white/80"
-                  >
-                    {node.name}
-                  </text>
-                </g>
-              );
-            })}
-          </svg>
-        </div>
-
-        {/* Selected Node Inspector Drawer */}
-        <div className="bg-white rounded-xl border border-[#dae2fd] p-5 shadow-xs space-y-4">
-          <div className="flex items-center justify-between border-b border-[#eaedff] pb-3">
-            <h3 className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono flex items-center">
-              <Info className="w-4 h-4 mr-1 text-[#3525cd]" />
-              Memory Node Inspector
-            </h3>
-            {selectedNode && (
-              <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-[#eaedff] text-[#3525cd]">
-                {selectedNode.type}
-              </span>
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </Button>
+              </div>
             )}
+          </div>
+
+          <div className="relative h-[500px] bg-[#090D16]">
+            {graphMode === '3D' ? (
+              <ThreeMemoryScene
+                activeIncident={incidents[0] || null}
+                heightClass="h-[500px]"
+                onSelectNode={(nodeId) => {
+                  const found = nodes.find((n) => n.id === nodeId);
+                  if (found) setSelectedNodeId(found.id);
+                }}
+              />
+            ) : (
+              <svg
+                className="w-full h-full cursor-grab active:cursor-grabbing"
+                viewBox="0 0 800 500"
+                onMouseDown={(e) => {
+                  setIsDragging(true);
+                  setDragStart({ x: e.clientX - pan.x, y: e.clientY - pan.y });
+                }}
+                onMouseMove={(e) => {
+                  if (isDragging) {
+                    setPan({ x: e.clientX - dragStart.x, y: e.clientY - dragStart.y });
+                  }
+                }}
+                onMouseUp={() => setIsDragging(false)}
+                onMouseLeave={() => setIsDragging(false)}
+              >
+                <g transform={`translate(${pan.x}, ${pan.y}) scale(${zoom})`}>
+                  {edges.map((edge, idx) => {
+                    const from = filteredNodes.find((n) => n.id === edge.from);
+                    const to = filteredNodes.find((n) => n.id === edge.to);
+                    if (!from || !to) return null;
+                    const isConnected =
+                      selectedNode && (edge.from === selectedNode.id || edge.to === selectedNode.id);
+                    return (
+                      <line
+                        key={`${edge.from}-${edge.to}-${idx}`}
+                        x1={from.x}
+                        y1={from.y}
+                        x2={to.x}
+                        y2={to.y}
+                        stroke={isConnected ? '#38BDF8' : '#1E293B'}
+                        strokeWidth={isConnected ? 2 : 1}
+                        strokeOpacity={isConnected ? 0.9 : 0.6}
+                      />
+                    );
+                  })}
+
+                  {filteredNodes.map((node) => {
+                    const isSelected = selectedNode?.id === node.id;
+                    const color = getNodeColor(node);
+                    return (
+                      <g
+                        key={node.id}
+                        transform={`translate(${node.x}, ${node.y})`}
+                        onClick={() => setSelectedNodeId(node.id)}
+                        className="cursor-pointer"
+                      >
+                        <circle
+                          r={isSelected ? 14 : 10}
+                          fill={color}
+                          fillOpacity={0.22}
+                          stroke={color}
+                          strokeWidth={isSelected ? 2.5 : 1.5}
+                        />
+                        <circle r={4} fill={color} />
+                        <text
+                          y={22}
+                          textAnchor="middle"
+                          className="fill-[#CBD5E1] text-[10px] font-mono select-none"
+                        >
+                          {node.name.slice(0, 22)}
+                        </text>
+                      </g>
+                    );
+                  })}
+                </g>
+              </svg>
+            )}
+          </div>
+        </Card>
+
+        {/* Node Details & Relationship Explorer */}
+        <Card className="p-5 space-y-4 h-fit">
+          <div className="flex items-center justify-between border-b border-[var(--cm-border)] pb-3">
+            <h2 className="text-sm font-semibold text-[var(--cm-text-primary)] flex items-center gap-2">
+              <Box className="w-4 h-4 text-[#38BDF8]" />
+              Node Inspector
+            </h2>
+            {selectedNode && <Badge variant="primary">{selectedNode.type}</Badge>}
           </div>
 
           {selectedNode ? (
             <div className="space-y-4">
               <div>
-                <h4 className="text-base font-bold text-[#131b2e]">
+                <div className="font-mono text-xs text-[#818CF8]">{selectedNode.id}</div>
+                <h3 className="text-base font-bold text-[var(--cm-text-primary)] mt-0.5">
                   {selectedNode.name}
-                </h4>
-                <p className="text-xs font-mono text-[#464555] mt-1">
-                  ID: <code className="text-[#3525cd] font-semibold">{selectedNode.id}</code>
-                </p>
+                </h3>
+                {selectedNode.metadata && (
+                  <p className="text-xs text-[var(--cm-text-secondary)] mt-1">
+                    {selectedNode.metadata}
+                  </p>
+                )}
               </div>
 
-              {selectedNode.metadata && (
-                <div className="p-3 rounded-lg bg-[#faf8ff] border border-[#dae2fd] text-xs font-mono text-[#131b2e]">
-                  <span className="text-[10px] text-[#777587] block uppercase">Live Telemetry State</span>
-                  <span className="font-semibold text-[#7c3aed] mt-0.5 block">{selectedNode.metadata}</span>
-                </div>
+              {selectedNode.type === 'INCIDENT' && onSelectIncident && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  className="w-full"
+                  onClick={() => onSelectIncident(selectedNode.id)}
+                >
+                  <span>Open Incident Workspace</span>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </Button>
               )}
 
-              {/* Connected edges list */}
-              <div>
-                <span className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono block mb-2">
-                  Active Dependencies & Links
-                </span>
-                <div className="space-y-2">
-                  {MOCK_GRAPH_EDGES.filter(e => e.from === selectedNode.id || e.to === selectedNode.id).map((e, idx) => (
-                    <div key={idx} className="p-2.5 rounded-lg bg-[#f2f3ff] border border-[#eaedff] text-xs font-mono flex items-center justify-between">
-                      <span className="text-[#131b2e]">
-                        {e.from === selectedNode.id ? `→ ${e.to}` : `← ${e.from}`}
-                      </span>
-                      <span className="text-[10px] text-[#7c3aed] bg-purple-50 px-1.5 py-0.5 rounded border border-purple-200">
-                        {e.label}
-                      </span>
-                    </div>
-                  ))}
+              <div className="space-y-2 pt-2 border-t border-[var(--cm-border)]">
+                <div className="text-xs font-semibold text-[var(--cm-text-primary)] flex items-center gap-1.5">
+                  <GitBranch className="w-3.5 h-3.5 text-[#6366F1]" />
+                  Connected Relationships ({connectedEdges.length})
                 </div>
-              </div>
 
-              {/* Cognitive recommendation for this node */}
-              <div className="p-3 rounded-lg bg-[#f0fdfa] border border-[#76dcff] text-xs space-y-1">
-                <span className="font-bold text-[#006077] flex items-center">
-                  <Sparkles className="w-3.5 h-3.5 mr-1 text-[#0891b2]" />
-                  Organizational Memory Note
-                </span>
-                <p className="text-[#004e61] text-[11px] leading-relaxed">
-                  Node exhibits tight coupling with auth-gateway-v2 during high-throughput JWT validation. Recommended runbook: <strong className="font-mono">RB-AUTH-FAILOVER-09</strong>.
-                </p>
+                <div className="space-y-1.5 max-h-64 overflow-y-auto">
+                  {connectedEdges.map((edge, i) => {
+                    const otherId = edge.from === selectedNode.id ? edge.to : edge.from;
+                    const otherNode = nodes.find((n) => n.id === otherId);
+                    return (
+                      <button
+                        key={i}
+                        onClick={() => otherNode && setSelectedNodeId(otherNode.id)}
+                        className="w-full text-left p-2.5 rounded-lg bg-[var(--cm-bg-secondary)] hover:bg-[var(--cm-bg-elevated)] border border-[var(--cm-border)] text-xs flex items-center justify-between gap-2 cursor-pointer"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-mono text-[10px] text-[#38BDF8]">{edge.label}</span>
+                          <div className="font-medium text-[var(--cm-text-primary)] truncate">
+                            {otherNode?.name || otherId}
+                          </div>
+                        </div>
+                        <ArrowRight className="w-3.5 h-3.5 text-[var(--cm-text-muted)] shrink-0" />
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           ) : (
-            <p className="text-xs text-[#777587] italic">Select a node from the canvas to inspect dependencies and past incidents.</p>
+            <p className="text-xs text-[var(--cm-text-muted)]">Select a node to inspect its relationships.</p>
           )}
-        </div>
+        </Card>
       </div>
-      )}
     </div>
   );
 };

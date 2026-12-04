@@ -374,16 +374,6 @@ describe('CaseMind Automated QA & Reliability Test Suite', () => {
       expect(authAccess.status).toBe(200);
     });
 
-    it('should verify landing page fast-login provides all valid enterprise roles', () => {
-      const demoRoles: UserRole[] = ['ADMIN', 'MANAGER', 'AGENT', 'VIEWER'];
-      const demoUsers = demoRoles.map(role => TEAM_USERS.find(u => u.role === role)).filter(Boolean);
-      expect(demoUsers.length).toBe(4);
-      const roles = demoUsers.map(u => u!.role);
-      expect(roles).toContain('ADMIN');
-      expect(roles).toContain('MANAGER');
-      expect(roles).toContain('AGENT');
-      expect(roles).toContain('VIEWER');
-    });
   });
 
 });

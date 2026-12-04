@@ -1,0 +1,29 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Default deny
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    // Private organization-scoped knowledge & evidence documents
+    match /orgs/{orgId}/knowledge/{fileName} {
+      allow read: if isSignedIn() &&
+        (request.auth.token.orgId == orgId || !('orgId' in request.auth.token));
+      allow write: if isSignedIn() &&
+        (request.auth.token.orgId == orgId || !('orgId' in request.auth.token)) &&
+        request.resource.size < 25 * 1024 * 1024 &&
+        request.resource.contentType.matches('text/.*|application/json|application/pdf|application/x-yaml');
+    }
+
+    match /orgs/{orgId}/incidents/{incidentId}/evidence/{fileName} {
+      allow read: if isSignedIn();
+      allow write: if isSignedIn() &&
+        request.resource.size < 10 * 1024 * 1024;
+    }
+  }
+}

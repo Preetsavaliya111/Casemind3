@@ -7,9 +7,27 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
-    // Hardened Primitives
-    function isSignedIn() {
+    // Authentication Primitives
+    function isAuthenticated() {
       return request.auth != null;
+    }
+
+    function isSignedIn() {
+      return request.auth != null &&
+        request.auth.token.email_verified == true;
+    }
+
+    function hasUserRole(role) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == role;
+    }
+
+    function isActiveUser() {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        (!('status' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+         get(/databases/$(database)/documents/users/$(request.auth.uid)).data.status != 'DEACTIVATED');
     }
 
     function isValidId(id) {
@@ -25,21 +43,22 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isSignedIn() && (
-        (request.auth.token.email == 'preetsavaliya077@gmail.com' && request.auth.token.email_verified == true) ||
-        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
-      );
+      return hasUserRole('ADMIN');
     }
 
     function isValidUserProfile(data) {
       return data.keys().hasAll(['id', 'name', 'email', 'role']) &&
-        data.id is string && data.id.size() <= 128 &&
+        data.id is string && data.id.size() > 0 && data.id.size() <= 128 &&
         data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
         data.email is string && data.email.size() > 0 && data.email.size() <= 150 &&
         data.role in ['ADMIN', 'MANAGER', 'AGENT', 'VIEWER'] &&
         (!('team' in data) || (data.team is string && data.team.size() <= 100)) &&
-        (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 500)) &&
-        (!('activeSince' in data) || (data.activeSince is string && data.activeSince.size() <= 50));
+        (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 1000)) &&
+        (!('activeSince' in data) || (data.activeSince is string && data.activeSince.size() <= 50)) &&
+        (!('orgId' in data) || (data.orgId is string && data.orgId.size() <= 100)) &&
+        (!('status' in data) || data.status in ['ACTIVE', 'DEACTIVATED']) &&
+        (!('mfaEnabled' in data) || data.mfaEnabled is bool) &&
+        (!('lastActiveAt' in data) || (data.lastActiveAt is string && data.lastActiveAt.size() <= 50));
     }
 
     function isValidIncident(data) {
@@ -48,10 +67,11 @@ service cloud.firestore {
         data.title is string && data.title.size() > 0 && data.title.size() <= 300 &&
         data.severity in ['P0 - CRITICAL', 'P1 - HIGH', 'P2 - MEDIUM', 'P3 - LOW'] &&
         data.status in ['TRIAGING', 'INVESTIGATING', 'MITIGATING', 'MONITORING', 'RESOLVED'] &&
-        data.service is string && data.service.size() <= 100 &&
+        data['service'] is string && data['service'].size() <= 100 &&
         (!('cluster' in data) || (data.cluster is string && data.cluster.size() <= 100)) &&
         (!('slaRemainingMinutes' in data) || (data.slaRemainingMinutes is number)) &&
-        (!('authorId' in data) || (data.authorId is string && data.authorId.size() <= 128));
+        (!('authorId' in data) || (data.authorId is string && data.authorId.size() <= 128)) &&
+        (!('orgId' in data) || (data.orgId is string && data.orgId.size() <= 100));
     }
 
     function isValidAuditLog(data) {
@@ -63,42 +83,78 @@ service cloud.firestore {
         data.target is string && data.target.size() <= 100 &&
         (!('details' in data) || (data.details is string && data.details.size() <= 1000)) &&
         (!('role' in data) || data.role in ['ADMIN', 'MANAGER', 'AGENT', 'VIEWER']) &&
-        (!('severity' in data) || data.severity in ['INFO', 'SECURITY', 'MUTATION', 'OVERRIDE']);
+        (!('severity' in data) || data.severity in ['INFO', 'SECURITY', 'MUTATION', 'OVERRIDE']) &&
+        (!('orgId' in data) || (data.orgId is string && data.orgId.size() <= 100));
     }
 
-    // User Profile RBAC & Private Data
+    // User Profile RBAC & Self-Bootstrap
     match /users/{userId} {
-      allow get: if isSignedIn() && (request.auth.uid == userId || isAdmin());
+      // A user may read their own profile during bootstrap; ADMINs may read/list org users
+      allow get: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
       allow list: if isSignedIn() && isAdmin();
-      allow create: if isSignedIn() && isValidId(userId) && request.auth.uid == userId &&
-        isValidUserProfile(incoming()) && incoming().id == userId &&
-        (incoming().role in ['AGENT', 'VIEWER'] || isAdmin());
-      allow update: if isSignedIn() && isValidId(userId) && isValidUserProfile(incoming()) && (
-        isAdmin() ||
-        (request.auth.uid == userId && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatar', 'team']))
-      );
-      allow delete: if isAdmin();
+
+      // Narrowly scoped self-profile creation with fixed VIEWER role
+      allow create: if isAuthenticated() &&
+        isValidId(userId) &&
+        request.auth.uid == userId &&
+        isValidUserProfile(incoming()) &&
+        incoming().id == userId &&
+        incoming().email == request.auth.token.email &&
+        incoming().role == 'VIEWER' &&
+        (!('status' in incoming()) || incoming().status == 'ACTIVE') &&
+        (!('orgId' in incoming()) || incoming().orgId == 'org-acme-sre');
+
+      // Self-updates cannot change role, email, status, or orgId; only ADMINs may update roles/status
+      allow update: if isSignedIn() &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming()) &&
+        incoming().id == userId &&
+        incoming().email == existing().email && (
+          isAdmin() ||
+          (request.auth.uid == userId &&
+            incoming().role == existing().role &&
+            (!('orgId' in incoming()) || incoming().orgId == existing().orgId) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'avatar', 'team', 'lastActiveAt']))
+        );
+
+      allow delete: if isSignedIn() && isAdmin();
     }
 
-    // Incidents Collection
+    // Incidents Collection (Email verified + Active + Org-isolated)
     match /incidents/{incidentId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(incidentId) && isValidIncident(incoming());
-      allow update: if isSignedIn() && isValidId(incidentId) && isValidIncident(incoming());
-      allow delete: if isAdmin();
+      allow get, list: if isActiveUser() &&
+        (!('orgId' in resource.data) || !('orgId' in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+         resource.data.orgId == get(/databases/$(database)/documents/users/$(request.auth.uid)).data.orgId);
+      allow create: if isActiveUser() &&
+        (hasUserRole('ADMIN') || hasUserRole('MANAGER') || hasUserRole('AGENT')) &&
+        isValidId(incidentId) && isValidIncident(incoming());
+      allow update: if isActiveUser() &&
+        (hasUserRole('ADMIN') || hasUserRole('MANAGER') || hasUserRole('AGENT')) &&
+        isValidId(incidentId) && isValidIncident(incoming());
+      allow delete: if isActiveUser() && isAdmin();
+    }
+
+    // Knowledge Articles Collection (Org-scoped RAG documents)
+    match /knowledgeArticles/{articleId} {
+      allow get, list: if isActiveUser() &&
+        (resource.data.visibility != 'RESTRICTED' || hasUserRole('ADMIN') || hasUserRole('MANAGER'));
+      allow create, update: if isActiveUser() &&
+        (hasUserRole('ADMIN') || hasUserRole('MANAGER') || hasUserRole('AGENT')) &&
+        isValidId(articleId);
+      allow delete: if isActiveUser() && isAdmin();
     }
 
     // Audit Logs (Append-only security trail)
     match /auditLogs/{logId} {
-      allow get, list: if isSignedIn();
-      allow create: if isSignedIn() && isValidId(logId) && isValidAuditLog(incoming());
+      allow get, list: if isActiveUser() && (isAdmin() || hasUserRole('MANAGER'));
+      allow create: if isActiveUser() && isValidId(logId) && isValidAuditLog(incoming());
       allow update, delete: if false;
     }
 
     // Admin Roster
     match /admins/{adminId} {
-      allow read: if isSignedIn();
-      allow write: if isAdmin();
+      allow read: if isActiveUser();
+      allow write: if isActiveUser() && isAdmin();
     }
 
     // Connection Health Test Path
