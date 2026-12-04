@@ -186,9 +186,9 @@ export const LandingThreeHero: React.FC<LandingThreeHeroProps> = ({
     scene.fog = new THREE.FogExp2(0x05070b, 0.045);
 
     const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
-    const baseCamPos = new THREE.Vector3(9.5, 7.6, 10.5);
+    const baseCamPos = new THREE.Vector3(8.2, 6.2, 9.6);
     camera.position.copy(baseCamPos);
-    camera.lookAt(0, 0.4, 0);
+    camera.lookAt(-1.2, 0.4, 0);
 
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
@@ -196,16 +196,16 @@ export const LandingThreeHero: React.FC<LandingThreeHeroProps> = ({
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Architectural studio lighting
-    const ambient = new THREE.AmbientLight(0x94a3b8, 0.8);
+    // Architectural studio lighting (brighter cyan/ice-blue rim lighting)
+    const ambient = new THREE.AmbientLight(0xcbd5e1, 1.25);
     scene.add(ambient);
 
-    const keyLight = new THREE.DirectionalLight(0x38bdf8, 2.2);
+    const keyLight = new THREE.DirectionalLight(0x38bdf8, 2.8);
     keyLight.position.set(8, 14, 10);
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0x6366f1, 1.8);
-    fillLight.position.set(-10, 6, -8);
+    const fillLight = new THREE.DirectionalLight(0x0ea5e9, 2.2);
+    fillLight.position.set(-10, 8, -8);
     scene.add(fillLight);
 
     // 1. Dark Isometric Architectural Substrate Grid
@@ -243,16 +243,16 @@ export const LandingThreeHero: React.FC<LandingThreeHeroProps> = ({
     ];
 
     const towerMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.25,
-      metalness: 0.85,
+      color: 0x162235,
+      roughness: 0.2,
+      metalness: 0.8,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
     });
     const edgeMat = new THREE.LineBasicMaterial({
       color: 0x38bdf8,
       transparent: true,
-      opacity: 0.55,
+      opacity: 0.85,
     });
 
     towerSpecs.forEach((spec) => {
@@ -268,7 +268,7 @@ export const LandingThreeHero: React.FC<LandingThreeHeroProps> = ({
     });
 
     // Vertical luminous data beams rising from the central core
-    const beamColors = [0x38bdf8, 0x6366f1, 0x38bdf8, 0x818cf8];
+    const beamColors = [0x38bdf8, 0x0ea5e9, 0x2dd4bf, 0x7dd3fc];
     const beamOffsets = [
       [0.2, 0.2],
       [-0.25, 0.15],
@@ -301,19 +301,19 @@ export const LandingThreeHero: React.FC<LandingThreeHeroProps> = ({
         node.kind === 'GATEWAY'
           ? 0x38bdf8
           : node.kind === 'DATABASE'
-          ? 0x22d3ee
+          ? 0x2dd4bf
           : node.kind === 'CACHE'
-          ? 0x818cf8
-          : 0x6366f1;
+          ? 0x7dd3fc
+          : 0x0ea5e9;
 
       const mat = new THREE.MeshStandardMaterial({
         color: baseColor,
         emissive: baseColor,
-        emissiveIntensity: 0.35,
-        roughness: 0.25,
-        metalness: 0.75,
+        emissiveIntensity: 0.65,
+        roughness: 0.2,
+        metalness: 0.7,
         transparent: true,
-        opacity: 0.88,
+        opacity: 0.95,
       });
 
       const mesh = new THREE.Mesh(cubeGeo, mat);

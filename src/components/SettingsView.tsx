@@ -22,6 +22,7 @@ interface SettingsViewProps {
   organizations: Organization[];
   selectedOrgId: string;
   onSelectOrg: (orgId: string) => void;
+  onCreateOrg?: (name: string, plan: Organization['plan']) => void;
   theme: 'dark' | 'light';
   onToggleTheme: () => void;
   telemetryInterval: number;
@@ -38,6 +39,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   organizations,
   selectedOrgId,
   onSelectOrg,
+  onCreateOrg,
   theme,
   onToggleTheme,
   telemetryInterval,
@@ -51,7 +53,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   const [section, setSection] = useState<
     'profile' | 'organization' | 'security' | 'notifications' | 'integrations' | 'ai' | 'appearance' | 'sessions'
   >('profile');
-  const [aiModel, setAiModel] = useState('gemini-3.8-flash');
+  const [aiModel, setAiModel] = useState('gemini-2.5-flash');
+  const [newOrgName, setNewOrgName] = useState('');
+  const [newOrgPlan, setNewOrgPlan] = useState<Organization['plan']>('ENTERPRISE');
   const [savedBanner, setSavedBanner] = useState<string | null>(null);
 
   const notifySaved = (msg: string) => {
@@ -93,6 +97,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-5">
         {/* Settings Nav */}
         <Card className="p-2.5 h-fit space-y-1">
+          <div data-tour="settings-nav" className="space-y-1">
           {nav.map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
@@ -111,6 +116,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </button>
             );
           })}
+          </div>
         </Card>
 
         {/* Settings Panel */}
@@ -181,6 +187,50 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                   <Input value={currentOrg?.id || 'org-default'} readOnly className="font-mono" />
                 </div>
               </div>
+
+              {onCreateOrg && (
+                <div className="pt-4 border-t border-[var(--cm-border)] space-y-3">
+                  <h3 className="text-sm font-semibold text-[var(--cm-text-primary)]">
+                    Create New Organization
+                  </h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 items-end">
+                    <div className="sm:col-span-2">
+                      <label className="block text-[var(--cm-text-muted)] mb-1">
+                        Organization Name
+                      </label>
+                      <Input
+                        value={newOrgName}
+                        onChange={(e) => setNewOrgName(e.target.value)}
+                        placeholder="e.g. FinTech Core SRE"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[var(--cm-text-muted)] mb-1">Plan Tier</label>
+                      <Select
+                        value={newOrgPlan}
+                        onChange={(e) => setNewOrgPlan(e.target.value as Organization['plan'])}
+                        className="w-full"
+                      >
+                        <option value="ENTERPRISE">ENTERPRISE</option>
+                        <option value="PRO">PRO</option>
+                        <option value="STARTER">STARTER</option>
+                      </Select>
+                    </div>
+                  </div>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={newOrgName.trim().length < 3}
+                    onClick={() => {
+                      onCreateOrg(newOrgName.trim(), newOrgPlan);
+                      notifySaved(`Created organization "${newOrgName.trim()}".`);
+                      setNewOrgName('');
+                    }}
+                  >
+                    Create & Switch Organization
+                  </Button>
+                </div>
+              )}
             </div>
           )}
 

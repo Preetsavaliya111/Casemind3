@@ -97,7 +97,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 rounded-lg bg-[var(--cm-bg-card)] border border-[var(--cm-border)]">
+        <div className="flex items-center gap-1 p-1 rounded-lg bg-[var(--cm-bg-card)] border border-[var(--cm-border)]" data-tour="admin-tabs">
           {[
             { id: 'users', label: 'User Directory', icon: Users },
             { id: 'audit', label: 'Audit History', icon: FileText },
@@ -162,24 +162,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       {u.team} · {u.orgId || 'org-default'}
                     </td>
                     <td className="py-3.5 px-4">
-                      <Select
-                        disabled={!isAdmin || u.id === currentUser.id}
-                        value={u.role}
-                        onChange={(e) => {
-                          const newRole = e.target.value as UserRole;
-                          if (newRole === 'ADMIN' || u.role === 'ADMIN') {
-                            setPendingAction({ type: 'ROLE', user: u, newRole });
-                          } else {
+                      {u.role === 'ADMIN' || u.id === currentUser.id ? (
+                        <Badge variant="danger" className="font-mono">
+                          {u.role} {u.id === currentUser.id ? '(You)' : '(Locked)'}
+                        </Badge>
+                      ) : (
+                        <Select
+                          disabled={!isAdmin}
+                          value={u.role}
+                          onChange={(e) => {
+                            const newRole = e.target.value as UserRole;
+                            if (newRole === 'ADMIN') return;
                             onUpdateUserRole(u.id, newRole);
-                          }
-                        }}
-                        aria-label={`Role for ${u.name}`}
-                      >
-                        <option value="ADMIN">ADMIN</option>
-                        <option value="MANAGER">MANAGER</option>
-                        <option value="AGENT">AGENT</option>
-                        <option value="VIEWER">VIEWER</option>
-                      </Select>
+                          }}
+                          aria-label={`Role for ${u.name}`}
+                        >
+                          <option value="MANAGER">MANAGER</option>
+                          <option value="AGENT">AGENT</option>
+                          <option value="VIEWER">VIEWER</option>
+                        </Select>
+                      )}
                     </td>
                     <td className="py-3.5 px-4">
                       <div className="flex items-center gap-1.5">
@@ -190,7 +192,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </div>
                     </td>
                     <td className="py-3.5 px-4 text-right">
-                      {isAdmin && u.id !== currentUser.id && (
+                      {isAdmin && u.id !== currentUser.id && u.role !== 'ADMIN' && (
                         <div className="inline-flex items-center gap-1.5">
                           <Button
                             variant="outline"

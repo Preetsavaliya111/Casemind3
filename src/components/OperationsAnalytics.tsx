@@ -25,15 +25,14 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
   const [timeRange, setTimeRange] = useState<'15m' | '1h' | '6h' | '24h' | '7d'>('1h');
   const [selectedService, setSelectedService] = useState<string>('ALL');
 
-  // Derive service fleet health from actual incidents when available
   const serviceFleet = useMemo(() => {
     const base = [
-      { name: 'auth-gateway-v2', tier: 'Tier-1', cpu: 78, mem: 82, rps: '14,200/s', errRate: '4.2%', p99: '1,840ms', dbHealth: 'DEGRADED' },
-      { name: 'billing-checkout', tier: 'Tier-1', cpu: 41, mem: 54, rps: '6,850/s', errRate: '0.02%', p99: '84ms', dbHealth: 'HEALTHY' },
-      { name: 'payment-consumer', tier: 'Tier-1', cpu: 64, mem: 71, rps: '9,120/s', errRate: '1.15%', p99: '620ms', dbHealth: 'HEALTHY' },
-      { name: 'pg-replica-eu-03', tier: 'Tier-2', cpu: 86, mem: 89, rps: '4,300/s', errRate: '0.80%', p99: '480ms', dbHealth: 'DEGRADED' },
-      { name: 'user-profile-svc', tier: 'Tier-2', cpu: 28, mem: 44, rps: '11,400/s', errRate: '0.01%', p99: '42ms', dbHealth: 'HEALTHY' },
-      { name: 'cdn-ingress-api', tier: 'Tier-1', cpu: 33, mem: 39, rps: '42,100/s', errRate: '0.00%', p99: '18ms', dbHealth: 'HEALTHY' },
+      { name: 'auth-gateway-v2', tier: 'Tier-1', cpu: 78, mem: 82, rpsNum: 14.2, errNum: 4.2, p99Num: 1840, dbHealth: 'DEGRADED', profile: [62, 68, 74, 88, 84, 79, 78] },
+      { name: 'billing-checkout', tier: 'Tier-1', cpu: 41, mem: 54, rpsNum: 6.85, errNum: 0.02, p99Num: 84, dbHealth: 'HEALTHY', profile: [38, 40, 42, 46, 44, 40, 41] },
+      { name: 'payment-consumer', tier: 'Tier-1', cpu: 64, mem: 71, rpsNum: 9.12, errNum: 1.15, p99Num: 620, dbHealth: 'HEALTHY', profile: [51, 55, 62, 74, 69, 65, 64] },
+      { name: 'pg-replica-eu-03', tier: 'Tier-2', cpu: 86, mem: 89, rpsNum: 4.3, errNum: 0.8, p99Num: 480, dbHealth: 'DEGRADED', profile: [72, 76, 81, 92, 88, 87, 86] },
+      { name: 'user-profile-svc', tier: 'Tier-2', cpu: 28, mem: 44, rpsNum: 11.4, errNum: 0.01, p99Num: 42, dbHealth: 'HEALTHY', profile: [24, 26, 30, 34, 29, 27, 28] },
+      { name: 'cdn-ingress-api', tier: 'Tier-1', cpu: 33, mem: 39, rpsNum: 42.1, errNum: 0.0, p99Num: 18, dbHealth: 'HEALTHY', profile: [30, 31, 35, 38, 34, 32, 33] },
     ];
 
     return base.map((svc) => {
@@ -47,7 +46,15 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
         : 'HEALTHY';
       const availability =
         status === 'CRITICAL' ? '99.42%' : status === 'DEGRADED' ? '99.85%' : '99.99%';
-      return { ...svc, status, availability, activeIncidentId: activeInc?.id };
+      return {
+        ...svc,
+        rps: `${svc.rpsNum.toFixed(1)}k/s`,
+        errRate: `${svc.errNum.toFixed(2)}%`,
+        p99: `${svc.p99Num.toLocaleString()}ms`,
+        status,
+        availability,
+        activeIncidentId: activeInc?.id,
+      };
     });
   }, [incidents]);
 
@@ -56,17 +63,57 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
       ? serviceFleet
       : serviceFleet.filter((s) => s.name === selectedService);
 
-  // Deterministic time-series points scaled by timeRange
-  const multiplier = timeRange === '15m' ? 1 : timeRange === '1h' ? 1.05 : timeRange === '6h' ? 1.15 : 0.95;
-  const chartPoints = [
-    { label: '-6t', cpu: Math.round(52 * multiplier), mem: 61, latency: 140, err: 0.4 },
-    { label: '-5t', cpu: Math.round(56 * multiplier), mem: 63, latency: 185, err: 0.7 },
-    { label: '-4t', cpu: Math.round(68 * multiplier), mem: 69, latency: 410, err: 1.9 },
-    { label: '-3t', cpu: Math.round(79 * multiplier), mem: 76, latency: 920, err: 3.4 },
-    { label: '-2t', cpu: Math.round(74 * multiplier), mem: 74, latency: 640, err: 2.1 },
-    { label: '-1t', cpu: Math.round(61 * multiplier), mem: 68, latency: 290, err: 0.9 },
-    { label: 'Now', cpu: Math.round(55 * multiplier), mem: 64, latency: 210, err: 0.5 },
-  ];
+  // Dynamically compute KPI metrics and chart series from selectedService + timeRange
+  const rangeFactor =
+    timeRange === '15m' ? 0.96 : timeRange === '1h' ? 1.0 : timeRange === '6h' ? 1.06 : timeRange === '24h' ? 1.12 : 1.04;
+
+  const summary = useMemo(() => {
+    const count = Math.max(1, filteredFleet.length);
+    const avgCpu = filteredFleet.reduce((acc, s) => acc + s.cpu, 0) / count;
+    const avgMem = filteredFleet.reduce((acc, s) => acc + s.mem, 0) / count;
+    const totalRps = filteredFleet.reduce((acc, s) => acc + s.rpsNum, 0);
+    const avgErr = filteredFleet.reduce((acc, s) => acc + s.errNum, 0) / count;
+    const maxP99 = Math.max(...filteredFleet.map((s) => s.p99Num));
+    const degradedCount = filteredFleet.filter((s) => s.dbHealth !== 'HEALTHY').length;
+    return {
+      cpu: (avgCpu * rangeFactor).toFixed(1),
+      mem: Math.min(99, avgMem * rangeFactor).toFixed(1),
+      rps: totalRps.toFixed(1),
+      err: (avgErr * rangeFactor).toFixed(2),
+      p99: Math.round(maxP99 * rangeFactor),
+      degradedCount,
+      totalCount: count,
+    };
+  }, [filteredFleet, rangeFactor]);
+
+  const labels =
+    timeRange === '7d'
+      ? ['D-6', 'D-5', 'D-4', 'D-3', 'D-2', 'D-1', 'Today']
+      : timeRange === '24h'
+      ? ['-24h', '-20h', '-16h', '-12h', '-8h', '-4h', 'Now']
+      : ['-6t', '-5t', '-4t', '-3t', '-2t', '-1t', 'Now'];
+
+  const chartPoints = useMemo(() => {
+    const count = Math.max(1, filteredFleet.length);
+    const maxP99 = Math.max(...filteredFleet.map((s) => s.p99Num), 100);
+    const avgErr = filteredFleet.reduce((acc, s) => acc + s.errNum, 0) / count;
+    const avgMem = filteredFleet.reduce((acc, s) => acc + s.mem, 0) / count;
+
+    return labels.map((label, idx) => {
+      const avgCpuAtIdx =
+        filteredFleet.reduce((acc, s) => acc + s.profile[idx], 0) / count;
+      const spikeFactor = idx === 3 ? 1.25 : idx === 4 ? 1.1 : 0.85;
+      return {
+        label,
+        cpu: Math.min(100, Math.round(avgCpuAtIdx * rangeFactor)),
+        mem: Math.min(100, Math.round(avgMem * (0.9 + idx * 0.015) * rangeFactor)),
+        latency: Math.round(maxP99 * spikeFactor * rangeFactor),
+        latencyPct: Math.min(100, Math.max(8, Math.round((maxP99 * spikeFactor) / 20))),
+        err: +(avgErr * spikeFactor * rangeFactor).toFixed(2),
+        errPct: Math.min(100, Math.max(4, Math.round(avgErr * spikeFactor * 20))),
+      };
+    });
+  }, [filteredFleet, labels, rangeFactor]);
 
   return (
     <div className="space-y-5">
@@ -88,7 +135,7 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
             )}
           </div>
           <p className="text-xs text-[var(--cm-text-secondary)] mt-1">
-            Cluster resource utilization, request throughput, error budgets, latency percentiles, and database health.
+            Scope: <strong className="font-mono text-[#38BDF8]">{selectedService === 'ALL' ? 'All 6 Tracked Services' : selectedService}</strong> · Window: <strong className="font-mono">{timeRange}</strong>
           </p>
         </div>
 
@@ -97,8 +144,9 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
             value={selectedService}
             onChange={(e) => setSelectedService(e.target.value)}
             aria-label="Filter service"
+            data-tour="telemetry-service"
           >
-            <option value="ALL">All Services</option>
+            <option value="ALL">All Services (Fleet)</option>
             {serviceFleet.map((s) => (
               <option key={s.name} value={s.name}>
                 {s.name}
@@ -106,14 +154,14 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
             ))}
           </Select>
 
-          <div className="flex items-center p-1 rounded-lg bg-[var(--cm-bg-card)] border border-[var(--cm-border)]">
+          <div className="flex items-center p-1 rounded-lg bg-[var(--cm-bg-card)] border border-[var(--cm-border)]" data-tour="telemetry-range">
             {(['15m', '1h', '6h', '24h', '7d'] as const).map((r) => (
               <button
                 key={r}
                 onClick={() => setTimeRange(r)}
                 className={`px-2.5 py-1 rounded text-xs font-mono font-semibold cursor-pointer ${
                   timeRange === r
-                    ? 'bg-[#6366F1] text-white'
+                    ? 'bg-[#0EA5E9] text-[#05070B]'
                     : 'text-[var(--cm-text-secondary)] hover:text-[var(--cm-text-primary)]'
                 }`}
               >
@@ -130,34 +178,36 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
           <div className="flex items-center gap-2.5 text-[#FBBF24]">
             <AlertTriangle className="w-4 h-4 shrink-0" />
             <span>
-              <strong>Notice:</strong> Prometheus, OpenTelemetry OTLP, and Datadog webhooks are not configured in this environment. Charts below reflect baseline sample telemetry correlated with active incidents.
+              <strong>Notice:</strong> Prometheus, OpenTelemetry OTLP, and Datadog webhooks are not configured in this environment. Metrics below show baseline sample telemetry scoped to <strong>{selectedService === 'ALL' ? 'all services' : selectedService}</strong>.
             </span>
           </div>
         </div>
       )}
 
-      {/* Top Metric Cards */}
+      {/* Top Metric Cards (Dynamically scoped to selectedService + timeRange) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-4">
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs text-[var(--cm-text-secondary)]">
             <span>CPU Utilization</span>
-            <Cpu className="w-4 h-4 text-[#6366F1]" />
+            <Cpu className="w-4 h-4 text-[#38BDF8]" />
           </div>
           <div className="mt-2 text-2xl font-bold font-mono text-[var(--cm-text-primary)]">
-            55.2%
+            {summary.cpu}%
           </div>
-          <div className="text-[11px] text-[var(--cm-text-muted)] mt-1">Peak 79% ({timeRange})</div>
+          <div className="text-[11px] text-[var(--cm-text-muted)] mt-1">
+            Scope: {selectedService === 'ALL' ? 'Fleet Avg' : selectedService}
+          </div>
         </Card>
 
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs text-[var(--cm-text-secondary)]">
             <span>Memory Utilization</span>
-            <HardDrive className="w-4 h-4 text-[#38BDF8]" />
+            <HardDrive className="w-4 h-4 text-[#0EA5E9]" />
           </div>
           <div className="mt-2 text-2xl font-bold font-mono text-[var(--cm-text-primary)]">
-            64.8%
+            {summary.mem}%
           </div>
-          <div className="text-[11px] text-[var(--cm-text-muted)] mt-1">184 GB / 284 GB</div>
+          <div className="text-[11px] text-[var(--cm-text-muted)] mt-1">Window: {timeRange}</div>
         </Card>
 
         <Card className="p-4">
@@ -166,9 +216,9 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
             <Activity className="w-4 h-4 text-[#22C55E]" />
           </div>
           <div className="mt-2 text-2xl font-bold font-mono text-[var(--cm-text-primary)]">
-            87.9k/s
+            {summary.rps}k/s
           </div>
-          <div className="text-[11px] text-[#4ADE80] mt-1">+4.1% vs baseline</div>
+          <div className="text-[11px] text-[#4ADE80] mt-1">Active ingress load</div>
         </Card>
 
         <Card className="p-4">
@@ -176,19 +226,23 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
             <span>Error Rate</span>
             <AlertTriangle className="w-4 h-4 text-[#EF4444]" />
           </div>
-          <div className="mt-2 text-2xl font-bold font-mono text-[#F87171]">0.52%</div>
+          <div className="mt-2 text-2xl font-bold font-mono text-[#F87171]">
+            {summary.err}%
+          </div>
           <div className="text-[11px] text-[var(--cm-text-muted)] mt-1">SLO Budget: 1.00%</div>
         </Card>
 
         <Card className="p-4">
           <div className="flex items-center justify-between text-xs text-[var(--cm-text-secondary)]">
-            <span>P99 Latency</span>
+            <span>Peak P99 Latency</span>
             <Clock className="w-4 h-4 text-[#F59E0B]" />
           </div>
           <div className="mt-2 text-2xl font-bold font-mono text-[var(--cm-text-primary)]">
-            210ms
+            {summary.p99.toLocaleString()}ms
           </div>
-          <div className="text-[11px] text-[var(--cm-text-muted)] mt-1">Database: 2/6 Degraded</div>
+          <div className="text-[11px] text-[var(--cm-text-muted)] mt-1">
+            DB Degraded: {summary.degradedCount}/{summary.totalCount}
+          </div>
         </Card>
       </div>
 
@@ -198,13 +252,13 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-semibold text-[var(--cm-text-primary)]">
-                CPU & Memory Utilization ({timeRange})
+                CPU & Memory Utilization ({selectedService === 'ALL' ? 'Fleet' : selectedService} · {timeRange})
               </h2>
-              <p className="text-[11px] text-[var(--cm-text-muted)]">Cluster-wide compute pressure</p>
+              <p className="text-[11px] text-[var(--cm-text-muted)]">Compute pressure across time buckets</p>
             </div>
             <div className="flex items-center gap-3 text-[11px] text-[var(--cm-text-secondary)]">
               <span className="flex items-center gap-1">
-                <span className="w-2.5 h-2.5 rounded-xs bg-[#6366F1]" /> CPU %
+                <span className="w-2.5 h-2.5 rounded-xs bg-[#0EA5E9]" /> CPU %
               </span>
               <span className="flex items-center gap-1">
                 <span className="w-2.5 h-2.5 rounded-xs bg-[#38BDF8]" /> Mem %
@@ -216,12 +270,12 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
               <div key={pt.label} className="flex-1 flex flex-col items-center gap-1.5">
                 <div className="flex items-end gap-1 h-32">
                   <div
-                    className="w-3.5 rounded-t bg-[#6366F1]"
+                    className="w-4 rounded-t bg-[#0EA5E9] transition-all duration-300"
                     style={{ height: `${pt.cpu}%` }}
                     title={`CPU: ${pt.cpu}%`}
                   />
                   <div
-                    className="w-3.5 rounded-t bg-[#38BDF8]"
+                    className="w-4 rounded-t bg-[#38BDF8]/75 transition-all duration-300"
                     style={{ height: `${pt.mem}%` }}
                     title={`Memory: ${pt.mem}%`}
                   />
@@ -238,36 +292,32 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
           <div className="flex items-center justify-between">
             <div>
               <h2 className="text-sm font-semibold text-[var(--cm-text-primary)]">
-                P99 Latency & Error Rate ({timeRange})
+                P99 Latency & Error Rate ({selectedService === 'ALL' ? 'Fleet' : selectedService} · {timeRange})
               </h2>
-              <p className="text-[11px] text-[var(--cm-text-muted)]">Tail latency spike correlation</p>
+              <p className="text-[11px] text-[var(--cm-text-muted)]">Tail latency & error ratio</p>
             </div>
             <Badge variant="info">ms / %</Badge>
           </div>
           <div className="h-44 flex items-end justify-between gap-2 pt-4 border-b border-[var(--cm-border)]">
-            {chartPoints.map((pt) => {
-              const latHeight = Math.min(100, Math.round((pt.latency / 1000) * 100));
-              const errHeight = Math.min(100, Math.round(pt.err * 22));
-              return (
-                <div key={pt.label} className="flex-1 flex flex-col items-center gap-1.5">
-                  <div className="flex items-end gap-1 h-32">
-                    <div
-                      className="w-3.5 rounded-t bg-[#F59E0B]"
-                      style={{ height: `${latHeight}%` }}
-                      title={`P99: ${pt.latency}ms`}
-                    />
-                    <div
-                      className="w-3.5 rounded-t bg-[#EF4444]"
-                      style={{ height: `${Math.max(4, errHeight)}%` }}
-                      title={`Error: ${pt.err}%`}
-                    />
-                  </div>
-                  <span className="text-[10px] font-mono text-[var(--cm-text-muted)] pb-1">
-                    {pt.label}
-                  </span>
+            {chartPoints.map((pt) => (
+              <div key={pt.label} className="flex-1 flex flex-col items-center gap-1.5">
+                <div className="flex items-end gap-1 h-32">
+                  <div
+                    className="w-4 rounded-t bg-[#F59E0B] transition-all duration-300"
+                    style={{ height: `${pt.latencyPct}%` }}
+                    title={`P99: ${pt.latency}ms`}
+                  />
+                  <div
+                    className="w-4 rounded-t bg-[#EF4444] transition-all duration-300"
+                    style={{ height: `${pt.errPct}%` }}
+                    title={`Error: ${pt.err}%`}
+                  />
                 </div>
-              );
-            })}
+                <span className="text-[10px] font-mono text-[var(--cm-text-muted)] pb-1">
+                  {pt.label}
+                </span>
+              </div>
+            ))}
           </div>
         </Card>
       </div>
@@ -276,7 +326,7 @@ export const OperationsAnalytics: React.FC<OperationsAnalyticsProps> = ({
       <Card className="overflow-hidden">
         <div className="px-5 py-4 border-b border-[var(--cm-border)] flex items-center justify-between">
           <h2 className="text-sm font-semibold text-[var(--cm-text-primary)] flex items-center gap-2">
-            <Server className="w-4 h-4 text-[#6366F1]" />
+            <Server className="w-4 h-4 text-[#38BDF8]" />
             Service & Database Health Matrix
           </h2>
           <span className="text-xs font-mono text-[var(--cm-text-muted)]">

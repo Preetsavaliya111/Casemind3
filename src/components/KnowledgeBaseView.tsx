@@ -197,6 +197,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
             size="sm"
             disabled={!canUpload}
             onClick={() => setIsUploadOpen(true)}
+            data-tour="kb-ingest"
           >
             <Upload className="w-3.5 h-3.5" />
             <span>Ingest Document</span>
@@ -206,7 +207,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
 
       {/* Search & Category Filter */}
       <Card className="p-4 flex flex-col sm:flex-row gap-3">
-        <div className="relative flex-1">
+        <div className="relative flex-1" data-tour="kb-search">
           <Search className="w-3.5 h-3.5 text-[var(--cm-text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <Input
             value={searchQuery}

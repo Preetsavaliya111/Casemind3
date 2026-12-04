@@ -239,8 +239,12 @@ app.use('/api', apiRateLimiter, async (req, res, next) => {
   }
 });
 
-// Initialize Google GenAI with required telemetry headers
+// Initialize Google GenAI & optional Groq fallback
 const apiKey = process.env.GEMINI_API_KEY || '';
+const groqApiKey = process.env.GROQ_API_KEY || '';
+const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const GROQ_MODEL = process.env.GROQ_MODEL || 'llama-3.3-70b-versatile';
+
 const ai = apiKey
   ? new GoogleGenAI({
       apiKey,
@@ -252,11 +256,38 @@ const ai = apiKey
     })
   : null;
 
+async function callGroqChat(
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+  jsonMode = false
+): Promise<string | null> {
+  if (!groqApiKey) return null;
+  const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${groqApiKey}`,
+    },
+    body: JSON.stringify({
+      model: GROQ_MODEL,
+      messages,
+      temperature: 0.4,
+      ...(jsonMode ? { response_format: { type: 'json_object' } } : {}),
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`Groq API error (${res.status})`);
+  }
+  const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+  return data.choices?.[0]?.message?.content || null;
+}
+
 // Health check endpoint
 app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     geminiConfigured: !!apiKey,
+    groqConfigured: !!groqApiKey,
+    activeAiModel: apiKey ? GEMINI_MODEL : groqApiKey ? GROQ_MODEL : 'local-synthesis',
     timestamp: new Date().toISOString(),
   });
 });
@@ -313,18 +344,50 @@ SECURITY & ACCURACY RULES:
     }));
     chatContents.push({ role: 'user', parts: [{ text: safety.sanitized }] });
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
-      contents: chatContents,
-      config: { systemInstruction, temperature: 0.5 },
-    });
+    let responseText: string | null = null;
+    let providerLabel = 'CaseMind Local Synthesis';
+
+    if (ai) {
+      try {
+        const response = await ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: chatContents,
+          config: { systemInstruction, temperature: 0.5 },
+        });
+        responseText = response.text || null;
+        providerLabel = `Gemini (${GEMINI_MODEL})`;
+      } catch (geminiErr) {
+        console.warn('Gemini chat failed, attempting Groq fallback:', (geminiErr as Error)?.message);
+      }
+    }
+
+    if (!responseText && groqApiKey) {
+      try {
+        const groqMessages = [
+          { role: 'system' as const, content: systemInstruction },
+          ...conversationHistory.slice(-6).map((t) => ({
+            role: (t.sender === 'user' ? 'user' : 'assistant') as 'user' | 'assistant',
+            content: t.text.slice(0, 2000),
+          })),
+          { role: 'user' as const, content: safety.sanitized },
+        ];
+        responseText = await callGroqChat(groqMessages);
+        providerLabel = `Groq (${GROQ_MODEL})`;
+      } catch (groqErr) {
+        console.warn('Groq chat fallback failed:', (groqErr as Error)?.message);
+      }
+    }
+
+    if (!responseText) {
+      responseText = `[CaseMind Local Evidence Synthesis]\n\nVERIFIED FACTS:\n- Incident ${activeIncident?.id || 'Active'} affects ${activeIncident?.service || 'core service'} (${activeIncident?.severity || 'N/A'}).\n- Probable root cause recorded: ${activeIncident?.cognitiveSynthesis?.probableRootCause || 'Under investigation'}.\n\nPOTENTIAL EXPLANATIONS:\n- Downstream saturation, connection pool exhaustion, or configuration drift.\n\nMISSING INFORMATION:\n- Live LLM API key (GEMINI_API_KEY or GROQ_API_KEY) is unavailable or quota-limited.\n\nRECOMMENDED ACTIONS:\n- Review the active runbook in DRY_RUN mode and verify telemetry streams before production changes.`;
+    }
 
     res.json({
-      text: response.text || 'Unable to generate synthesis.',
+      text: responseText,
       citations: [
         {
           title: `Active Ticket Context: ${activeIncident?.id || 'Current Incident'}`,
-          source: 'CaseMind Evidence Provenance',
+          source: providerLabel,
           confidence: 0.96,
         },
       ],
@@ -374,13 +437,47 @@ Incident: ${JSON.stringify({
       telemetry: incident.telemetryStream?.slice(0, 5),
     })}`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
-      contents: prompt,
-      config: { responseMimeType: 'application/json', temperature: 0.3 },
-    });
+    let parsed: any = null;
+    if (ai) {
+      try {
+        const response = await ai.models.generateContent({
+          model: GEMINI_MODEL,
+          contents: prompt,
+          config: { responseMimeType: 'application/json', temperature: 0.3 },
+        });
+        parsed = JSON.parse(response.text || '{}');
+      } catch (err) {
+        console.warn('Gemini investigate failed, trying Groq:', (err as Error)?.message);
+      }
+    }
 
-    const parsed = JSON.parse(response.text || '{}');
+    if (!parsed && groqApiKey) {
+      try {
+        const groqText = await callGroqChat([{ role: 'user', content: prompt }], true);
+        if (groqText) parsed = JSON.parse(groqText);
+      } catch (err) {
+        console.warn('Groq investigate failed:', (err as Error)?.message);
+      }
+    }
+
+    if (!parsed) {
+      parsed = {
+        verifiedFacts: [
+          `Service ${incident.service} in cluster ${incident.cluster} is ${incident.status}.`,
+          `Impacted users: ${(incident.blastRadius?.affectedUsers || 0).toLocaleString()}.`,
+        ],
+        potentialExplanations: [
+          incident.cognitiveSynthesis?.probableRootCause || 'Downstream dependency saturation.',
+        ],
+        missingInformation: [
+          'Live LLM synthesis unavailable (configure a valid GEMINI_API_KEY or GROQ_API_KEY in Casemind3/.env).',
+        ],
+        recommendedActions: [
+          'Run the assigned runbook in DRY_RUN mode and verify safety gates.',
+        ],
+        isFallback: true,
+      };
+    }
     res.json(parsed);
   } catch (error) {
     console.error('AI investigation error:', error);
@@ -421,7 +518,7 @@ ${typeof incidentContext === 'string' ? `CONTEXT: ${incidentContext.slice(0, 500
 Summarize verified vendor documentation, CVEs, or best practices.`;
 
     const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash',
+      model: GEMINI_MODEL,
       contents: prompt,
       config: { tools: [{ googleSearch: {} }] },
     });
@@ -478,13 +575,42 @@ Service: ${incident.service}
 Root Cause: ${incident.cognitiveSynthesis?.probableRootCause}
 Return JSON matching: {"summary":"...","timelineSummary":"...","rootCauseAnalysis":"...","preventionItems":["..."],"generatedAt":"ISO"}`;
 
-      const response = await ai.models.generateContent({
-        model: 'gemini-3.8-flash',
-        contents: prompt,
-        config: { responseMimeType: 'application/json' },
-      });
+      let parsed: any = null;
+      if (ai) {
+        try {
+          const response = await ai.models.generateContent({
+            model: GEMINI_MODEL,
+            contents: prompt,
+            config: { responseMimeType: 'application/json' },
+          });
+          parsed = JSON.parse(response.text || '{}');
+        } catch (err) {
+          console.warn('Gemini postmortem failed, trying Groq:', (err as Error)?.message);
+        }
+      }
 
-      const parsed = JSON.parse(response.text || '{}');
+      if (!parsed && groqApiKey) {
+        try {
+          const groqText = await callGroqChat([{ role: 'user', content: prompt }], true);
+          if (groqText) parsed = JSON.parse(groqText);
+        } catch (err) {
+          console.warn('Groq postmortem failed:', (err as Error)?.message);
+        }
+      }
+
+      if (!parsed) {
+        parsed = {
+          summary: `Executive Incident Post-Mortem for ${incident.id}: ${incident.title}.`,
+          timelineSummary: `Timeline established across ${incident.telemetryStream?.length || 0} telemetry events in ${incident.service}.`,
+          rootCauseAnalysis:
+            incident.cognitiveSynthesis?.probableRootCause || 'Under investigation.',
+          preventionItems: [
+            'Increase connection pool spare capacity and add 80% saturation alerts',
+            'Standardize circuit-breaker fallback timeouts',
+          ],
+          generatedAt: new Date().toISOString(),
+        };
+      }
       res.json({ postMortem: parsed });
     } catch (error) {
       console.error('Post-mortem generation error:', error);

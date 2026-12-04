@@ -331,12 +331,13 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({
               size="sm"
               onClick={handleRunAiInvestigation}
               loading={isAnalyzingAi}
+              data-tour="workspace-ai"
             >
               <Sparkles className="w-3.5 h-3.5 text-[#38BDF8]" />
               <span>AI RCA Insights</span>
             </Button>
 
-            <Button variant="primary" size="sm" onClick={onOpenPostMortemModal}>
+            <Button variant="primary" size="sm" onClick={onOpenPostMortemModal} data-tour="workspace-postmortem">
               <FileText className="w-3.5 h-3.5" />
               <span>Post-Mortem</span>
             </Button>
@@ -389,7 +390,7 @@ export const CaseWorkspace: React.FC<CaseWorkspaceProps> = ({
         </div>
 
         {/* Navigation Tabs */}
-        <div className="flex items-center gap-1 overflow-x-auto pt-2 border-t border-[var(--cm-border)]">
+        <div className="flex items-center gap-1 overflow-x-auto pt-2 border-t border-[var(--cm-border)]" data-tour="workspace-tabs">
           {[
             { id: 'overview', label: 'RCA & AI Insights', icon: Sparkles },
             { id: 'evidence', label: 'Evidence & Memory', icon: Database },

@@ -15,6 +15,7 @@ import {
   MessageSquare,
   AlertCircle,
   Loader2,
+  Trash2,
 } from 'lucide-react';
 import { Badge, Button, Card } from './ui';
 
@@ -25,6 +26,7 @@ interface CopilotViewProps {
   knowledgeArticles: KnowledgeArticle[];
   messages: CopilotMessage[];
   onSendMessage: (text: string, useSearchGrounding?: boolean) => void;
+  onClearMessages?: () => void;
   isGenerating: boolean;
 }
 
@@ -65,6 +67,7 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
   knowledgeArticles,
   messages,
   onSendMessage,
+  onClearMessages,
   isGenerating,
 }) => {
   const [inputText, setInputText] = useState('');
@@ -102,6 +105,31 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
     setActiveConvId(id);
   };
 
+  const handleDeleteConversation = (id: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setConversations((prev) => {
+      const remaining = prev.filter((c) => c.id !== id);
+      if (remaining.length === 0) {
+        const freshId = `conv-${Date.now()}`;
+        setActiveConvId(freshId);
+        onClearMessages?.();
+        return [
+          {
+            id: freshId,
+            title: `${activeIncident.id} Investigation`,
+            incidentId: activeIncident.id,
+            updatedAt: 'New',
+            messages: [],
+          },
+        ];
+      }
+      if (activeConvId === id) {
+        setActiveConvId(remaining[0].id);
+      }
+      return remaining;
+    });
+  };
+
   const relatedKb = knowledgeArticles.filter(
     (k) =>
       k.relatedIncidents.includes(activeIncident.id) ||
@@ -124,28 +152,39 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
 
         <div className="space-y-1.5">
           {conversations.map((conv) => (
-            <button
+            <div
               key={conv.id}
               onClick={() => setActiveConvId(conv.id)}
-              className={`w-full text-left p-2.5 rounded-lg text-xs flex items-center gap-2 transition-colors cursor-pointer ${
+              className={`w-full text-left p-2.5 rounded-lg text-xs flex items-center justify-between gap-2 transition-colors cursor-pointer group ${
                 activeConvId === conv.id
-                  ? 'bg-[#6366F1]/15 text-[#818CF8] border border-[#6366F1]/30'
+                  ? 'bg-[#38BDF8]/15 text-[#38BDF8] border border-[#38BDF8]/30'
                   : 'text-[var(--cm-text-secondary)] hover:bg-[var(--cm-bg-elevated)] border border-transparent'
               }`}
             >
-              <MessageSquare className="w-3.5 h-3.5 shrink-0" />
-              <div className="min-w-0 flex-1">
-                <div className="font-semibold truncate">{conv.title}</div>
-                <div className="text-[10px] text-[var(--cm-text-muted)] font-mono">
-                  {conv.updatedAt}
+              <div className="flex items-center gap-2 min-w-0 flex-1">
+                <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="font-semibold truncate">{conv.title}</div>
+                  <div className="text-[10px] text-[var(--cm-text-muted)] font-mono">
+                    {conv.updatedAt}
+                  </div>
                 </div>
               </div>
-            </button>
+              <button
+                type="button"
+                onClick={(e) => handleDeleteConversation(conv.id, e)}
+                title="Delete chat thread"
+                aria-label={`Delete ${conv.title}`}
+                className="p-1 rounded text-[var(--cm-text-muted)] hover:text-[#F87171] hover:bg-[#EF4444]/15 opacity-70 group-hover:opacity-100 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
           ))}
         </div>
 
         {/* Incident Context Selector */}
-        <div className="pt-3 border-t border-[var(--cm-border)] space-y-2">
+        <div className="pt-3 border-t border-[var(--cm-border)] space-y-2" data-tour="copilot-context">
           <label className="block text-[10px] font-mono uppercase text-[var(--cm-text-muted)]">
             Active Incident Context
           </label>
@@ -206,12 +245,19 @@ export const CopilotView: React.FC<CopilotViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
+            {onClearMessages && (
+              <Button variant="ghost" size="sm" onClick={onClearMessages} title="Clear chat messages" data-tour="copilot-clear">
+                <Trash2 className="w-3.5 h-3.5 text-[#F87171]" />
+                <span>Clear Chat</span>
+              </Button>
+            )}
             <Badge variant="success">
               <ShieldCheck className="w-3 h-3" />
               Prompt-Injection Guarded
             </Badge>
             <button
               onClick={() => setUseSearchGrounding(!useSearchGrounding)}
+              data-tour="copilot-grounding"
               className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-mono border cursor-pointer transition-colors ${
                 useSearchGrounding
                   ? 'bg-[#38BDF8]/15 text-[#38BDF8] border-[#38BDF8]/40'

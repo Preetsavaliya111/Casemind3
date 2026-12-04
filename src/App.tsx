@@ -32,6 +32,7 @@ import { OperationsAnalytics } from './components/OperationsAnalytics';
 import { AdminDashboard } from './components/AdminDashboard';
 import { CopilotView } from './components/CopilotView';
 import { SettingsView } from './components/SettingsView';
+import { PageGuideBanner } from './components/PageGuideBanner';
 import { CitationModal } from './components/CitationModal';
 import { SimulateIncidentModal } from './components/SimulateIncidentModal';
 import { PostMortemModal } from './components/PostMortemModal';
@@ -55,6 +56,9 @@ import {
   testFirestoreConnection,
   saveIncidentToFirestore,
   subscribeToIncidents,
+  saveKnowledgeArticleToFirestore,
+  subscribeToKnowledgeArticles,
+  listAuditLogsFromFirestore,
   logAuditToFirestore,
   getOrCreateUserProfile,
   listUserProfiles,
@@ -177,6 +181,7 @@ export default function App() {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
+  const [organizations, setOrganizations] = useState<Organization[]>(DEFAULT_ORGS);
   const [selectedOrgId, setSelectedOrgId] = useState<string>(DEFAULT_ORGS[0].id);
   const [globalSearch, setGlobalSearch] = useState<string>('');
 
@@ -302,10 +307,39 @@ export default function App() {
     };
   }, []);
 
-  // Subscribe to real-time Firestore incidents when authenticated & connected
+  // Hydrate per-account state & subscribe to real-time Firestore collections when authenticated
   useEffect(() => {
-    if (!currentUser || !firestoreConnected) return;
-    const unsubscribe = subscribeToIncidents((remoteIncidents) => {
+    if (!currentUser) return;
+    const uid = currentUser.id;
+
+    try {
+      const savedInc = localStorage.getItem(`casemind_incidents_${uid}`);
+      if (savedInc) {
+        const parsed = JSON.parse(savedInc) as Incident[];
+        if (Array.isArray(parsed) && parsed.length > 0) setIncidents(parsed);
+      }
+      const savedKb = localStorage.getItem(`casemind_kb_${uid}`);
+      if (savedKb) {
+        const parsed = JSON.parse(savedKb) as KnowledgeArticle[];
+        if (Array.isArray(parsed) && parsed.length > 0) setKnowledgeArticles(parsed);
+      }
+      const savedAudit = localStorage.getItem(`casemind_audit_${uid}`);
+      if (savedAudit) {
+        const parsed = JSON.parse(savedAudit) as AuditLogEntry[];
+        if (Array.isArray(parsed)) setAuditLogs(parsed);
+      }
+      const savedCopilot = localStorage.getItem(`casemind_copilot_${uid}`);
+      if (savedCopilot) {
+        const parsed = JSON.parse(savedCopilot) as CopilotMessage[];
+        if (Array.isArray(parsed)) setCopilotMessages(parsed);
+      }
+    } catch {
+      // ignore malformed local cache
+    }
+
+    if (!firestoreConnected) return;
+
+    const unsubInc = subscribeToIncidents((remoteIncidents) => {
       setIncidents((prev) => {
         const merged = new Map<string, Incident>();
         for (const inc of prev) merged.set(inc.id, inc);
@@ -313,8 +347,47 @@ export default function App() {
         return Array.from(merged.values());
       });
     });
-    return () => unsubscribe();
+
+    const unsubKb = subscribeToKnowledgeArticles((remoteArticles) => {
+      setKnowledgeArticles((prev) => {
+        const merged = new Map<string, KnowledgeArticle>();
+        for (const a of prev) merged.set(a.id, a);
+        for (const remote of remoteArticles) merged.set(remote.id, remote);
+        return Array.from(merged.values());
+      });
+    });
+
+    if (currentUser.role === 'ADMIN' || currentUser.role === 'MANAGER') {
+      listAuditLogsFromFirestore().then((remoteLogs) => {
+        if (remoteLogs.length > 0) {
+          setAuditLogs((prev) => {
+            const merged = new Map<string, AuditLogEntry>();
+            for (const l of remoteLogs) merged.set(l.id, l);
+            for (const l of prev) merged.set(l.id, l);
+            return Array.from(merged.values());
+          });
+        }
+      });
+    }
+
+    return () => {
+      unsubInc();
+      unsubKb();
+    };
   }, [currentUser, firestoreConnected]);
+
+  // Persist account-scoped state across logout/login
+  useEffect(() => {
+    if (!currentUser) return;
+    try {
+      localStorage.setItem(`casemind_incidents_${currentUser.id}`, JSON.stringify(incidents));
+      localStorage.setItem(`casemind_kb_${currentUser.id}`, JSON.stringify(knowledgeArticles));
+      localStorage.setItem(`casemind_audit_${currentUser.id}`, JSON.stringify(auditLogs));
+      localStorage.setItem(`casemind_copilot_${currentUser.id}`, JSON.stringify(copilotMessages));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [currentUser, incidents, knowledgeArticles, auditLogs, copilotMessages]);
 
   // Modals
   const [inspectingCitation, setInspectingCitation] = useState<GroundedCitation | null>(null);
@@ -361,11 +434,14 @@ export default function App() {
   };
 
   const handleInjectIncident = (newIncident: Incident) => {
-    const inc = { ...newIncident, orgId: selectedOrgId, updatedAt: new Date().toISOString() };
+    const inc = { ...newIncident, orgId: selectedOrgId, isSampleData: false, updatedAt: new Date().toISOString() };
     setIncidents((prev) => [inc, ...prev]);
     setSelectedIncidentId(inc.id);
     setCurrentTab('workspace');
     showToast(`Injected ${inc.id} (${inc.cognitiveSynthesis.confidenceScore}% AI confidence).`);
+    saveIncidentToFirestore(inc).catch((error) => {
+      console.error('Simulated incident write failed:', error);
+    });
     handleAddAuditLog({
       id: `aud-${Date.now()}`,
       timestamp: new Date().toLocaleTimeString() + ' UTC',
@@ -432,9 +508,12 @@ export default function App() {
       return;
     }
     setIncidents((prev) =>
-      prev.map((inc) =>
-        ids.includes(inc.id) ? { ...inc, status, updatedAt: new Date().toISOString() } : inc
-      )
+      prev.map((inc) => {
+        if (!ids.includes(inc.id)) return inc;
+        const updated = { ...inc, status, updatedAt: new Date().toISOString() };
+        saveIncidentToFirestore(updated).catch(() => {});
+        return updated;
+      })
     );
     showToast(`Updated ${ids.length} incidents to ${status}.`);
     handleAddAuditLog({
@@ -450,30 +529,35 @@ export default function App() {
   };
 
   const handleAssignIncident = (id: string, assigneeName: string) => {
-    const found = TEAM_USERS.find((u) => u.name === assigneeName);
+    const found = availableAssignees.find((u) => u.name === assigneeName);
     if (!found) return;
     setIncidents((prev) =>
-      prev.map((inc) =>
-        inc.id === id
-          ? {
-              ...inc,
-              updatedAt: new Date().toISOString(),
-              assignee: {
-                name: found.name,
-                avatar: found.avatar,
-                role: found.team,
-                email: found.email,
-              },
-            }
-          : inc
-      )
+      prev.map((inc) => {
+        if (inc.id !== id) return inc;
+        const updated = {
+          ...inc,
+          updatedAt: new Date().toISOString(),
+          assignee: {
+            name: found.name,
+            avatar: found.avatar,
+            role: found.team,
+            email: found.email,
+          },
+        };
+        saveIncidentToFirestore(updated).catch(() => {});
+        return updated;
+      })
     );
     showToast(`Assigned ${id} to ${found.name}.`);
   };
 
   const handleIngestArticle = (newArticle: KnowledgeArticle) => {
-    setKnowledgeArticles((prev) => [newArticle, ...prev]);
-    showToast(`Document "${newArticle.title}" ingested & indexed.`);
+    const art = { ...newArticle, orgId: selectedOrgId };
+    setKnowledgeArticles((prev) => [art, ...prev]);
+    saveKnowledgeArticleToFirestore(art).catch((err) => {
+      console.warn('Knowledge article Firestore write note:', err);
+    });
+    showToast(`Document "${art.title}" ingested & indexed.`);
     handleAddAuditLog({
       id: `aud-${Date.now()}`,
       timestamp: new Date().toLocaleTimeString() + ' UTC',
@@ -570,6 +654,10 @@ export default function App() {
     try {
       await signOutUser();
       setCurrentUser(null);
+      setIncidents(INITIAL_INCIDENTS);
+      setKnowledgeArticles(INITIAL_KNOWLEDGE_ARTICLES);
+      setAuditLogs([]);
+      setCopilotMessages(INITIAL_COPILOT_MESSAGES);
       setCurrentTab('overview');
       setShowPublicLanding(true);
       showToast('Signed out successfully.');
@@ -581,6 +669,19 @@ export default function App() {
   const handleUpdateUserRole = async (userId: string, newRole: UserRole) => {
     if (!currentUser || currentUser.role !== 'ADMIN') {
       showToast('Security Error: Only ADMIN accounts can modify user roles.');
+      return;
+    }
+    if (userId === currentUser.id) {
+      showToast('Security Error: Administrators cannot modify their own role.');
+      return;
+    }
+    if (newRole === 'ADMIN') {
+      showToast('Security Error: ADMIN role cannot be assigned from the UI.');
+      return;
+    }
+    const targetUser = users.find((u) => u.id === userId);
+    if (targetUser?.role === 'ADMIN') {
+      showToast('Security Error: Other ADMIN accounts cannot be modified.');
       return;
     }
     try {
@@ -659,6 +760,35 @@ export default function App() {
 
   const effectiveUser = currentUser || TEAM_USERS[TEAM_USERS.length - 1];
 
+  const canAccessCurrentTab = React.useMemo(() => {
+    if (currentTab === 'overview' || currentTab === 'settings') return true;
+    if (!currentUser) return false;
+    if (currentTab === 'telemetry') {
+      return ['ADMIN', 'MANAGER', 'AGENT'].includes(currentUser.role);
+    }
+    if (currentTab === 'admin') {
+      return currentUser.role === 'ADMIN';
+    }
+    return true;
+  }, [currentTab, currentUser]);
+
+  // Merge live organization users (from Firestore) + baseline TEAM_USERS for incident assignment
+  const availableAssignees = React.useMemo(() => {
+    const byEmail = new Map<string, UserProfile>();
+    for (const u of TEAM_USERS) {
+      byEmail.set(u.email.toLowerCase(), u);
+    }
+    for (const u of users) {
+      if (u.status !== 'DEACTIVATED') {
+        byEmail.set(u.email.toLowerCase(), u);
+      }
+    }
+    if (currentUser && currentUser.status !== 'DEACTIVATED') {
+      byEmail.set(currentUser.email.toLowerCase(), currentUser);
+    }
+    return Array.from(byEmail.values());
+  }, [users, currentUser]);
+
   // Global search filter for quick navigation
   const searchedIncidents = globalSearch.trim()
     ? incidents.filter(
@@ -711,7 +841,7 @@ export default function App() {
         unreadNotificationsCount={unreadNotificationsCount}
         selectedIncidentId={selectedIncidentId}
         currentUser={currentUser}
-        organizations={DEFAULT_ORGS}
+        organizations={organizations}
         selectedOrgId={selectedOrgId}
         onSelectOrg={(orgId) => {
           setSelectedOrgId(orgId);
@@ -754,6 +884,7 @@ export default function App() {
         />
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-[1600px] w-full mx-auto">
+          {canAccessCurrentTab && <PageGuideBanner tab={currentTab} />}
           {isAuthLoading && (
             <div
               role="status"
@@ -804,7 +935,7 @@ export default function App() {
                 onQuickRunbook={handleQuickRunbook}
                 onBulkUpdateStatus={handleBulkUpdateStatus}
                 onAssignIncident={handleAssignIncident}
-                availableAssignees={TEAM_USERS}
+                availableAssignees={availableAssignees}
                 currentUser={effectiveUser}
               />
             </ProtectedRoute>
@@ -891,6 +1022,10 @@ export default function App() {
                 knowledgeArticles={knowledgeArticles}
                 messages={copilotMessages}
                 onSendMessage={handleSendMessageCopilot}
+                onClearMessages={() => {
+                  setCopilotMessages([]);
+                  showToast('Copilot chat cleared.');
+                }}
                 isGenerating={isGeneratingCopilot}
               />
             </ProtectedRoute>
@@ -919,9 +1054,21 @@ export default function App() {
           {currentTab === 'settings' && (
             <SettingsView
               currentUser={currentUser}
-              organizations={DEFAULT_ORGS}
+              organizations={organizations}
               selectedOrgId={selectedOrgId}
               onSelectOrg={setSelectedOrgId}
+              onCreateOrg={(name, plan) => {
+                const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+                const newOrg: Organization = {
+                  id: `org-${slug || Date.now()}`,
+                  name,
+                  slug: slug || `org-${Date.now()}`,
+                  plan,
+                };
+                setOrganizations((prev) => [...prev, newOrg]);
+                setSelectedOrgId(newOrg.id);
+                showToast(`Created and switched to organization "${name}".`);
+              }}
               theme={theme}
               onToggleTheme={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
               telemetryInterval={telemetryInterval}
@@ -967,6 +1114,7 @@ export default function App() {
         onClose={() => setIsCreateTicketOpen(false)}
         onCreateIncident={handleCreateIncident}
         currentUser={effectiveUser}
+        availableAssignees={availableAssignees}
       />
       <PostMortemModal
         incident={selectedIncident}

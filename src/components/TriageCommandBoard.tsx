@@ -127,6 +127,15 @@ export const TriageCommandBoard: React.FC<TriageCommandBoardProps> = ({
     );
   };
 
+  const formatOpenedAt = (val: string) => {
+    if (!val) return 'Just now';
+    const parsed = new Date(val);
+    if (!Number.isNaN(parsed.getTime()) && val.includes('-')) {
+      return parsed.toLocaleDateString();
+    }
+    return val;
+  };
+
   const handleBulkAction = (status: IncidentStatus) => {
     if (!canMutate || selectedIds.length === 0) return;
     onBulkUpdateStatus?.(selectedIds, status);
@@ -148,7 +157,7 @@ export const TriageCommandBoard: React.FC<TriageCommandBoardProps> = ({
 
         <div className="flex items-center gap-2 flex-wrap">
           {canMutate && (
-            <Button variant="secondary" size="sm" onClick={onOpenSimulate}>
+            <Button variant="secondary" size="sm" onClick={onOpenSimulate} data-tour="incidents-simulate">
               <Zap className="w-3.5 h-3.5 text-[#F59E0B]" />
               <span>Simulate Failure</span>
             </Button>
@@ -158,6 +167,7 @@ export const TriageCommandBoard: React.FC<TriageCommandBoardProps> = ({
             size="sm"
             onClick={onOpenCreateTicket}
             disabled={!canMutate}
+            data-tour="incidents-create"
             title={!canMutate ? 'VIEWER role is read-only' : 'Create a new incident'}
           >
             <Plus className="w-3.5 h-3.5" />
@@ -321,7 +331,7 @@ export const TriageCommandBoard: React.FC<TriageCommandBoardProps> = ({
               />
             </div>
           ) : (
-            <div className="overflow-x-auto">
+            <div className="overflow-x-auto" data-tour="incidents-table">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-[var(--cm-border)] bg-[var(--cm-bg-secondary)] text-[11px] font-mono uppercase tracking-wider text-[var(--cm-text-muted)]">
@@ -367,19 +377,20 @@ export const TriageCommandBoard: React.FC<TriageCommandBoardProps> = ({
                           />
                         </td>
                       )}
-                      <td className="py-3.5 px-4 max-w-[280px]">
+                      <td className="py-3.5 px-4 max-w-[260px] w-[260px]">
                         <button
                           onClick={() => onSelectIncident(inc.id)}
-                          className="text-left group cursor-pointer"
+                          className="w-full min-w-0 block text-left group cursor-pointer"
+                          title={inc.title}
                         >
-                          <div className="font-mono text-[11px] font-bold text-[#818CF8] group-hover:underline">
+                          <div className="font-mono text-[11px] font-bold text-[#38BDF8] group-hover:underline">
                             {inc.id}
                           </div>
                           <div className="font-semibold text-[var(--cm-text-primary)] truncate mt-0.5">
                             {inc.title}
                           </div>
-                          <div className="text-[11px] text-[var(--cm-text-muted)] font-mono mt-0.5">
-                            Created {new Date(inc.openedAt).toLocaleDateString()}
+                          <div className="text-[11px] text-[var(--cm-text-muted)] font-mono truncate mt-0.5">
+                            Created {formatOpenedAt(inc.openedAt)}
                           </div>
                         </button>
                       </td>

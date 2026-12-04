@@ -29,7 +29,7 @@ import {
   updateDoc,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { Incident, UserProfile, AuditLogEntry, UserRole } from '../types';
+import { Incident, UserProfile, AuditLogEntry, UserRole, KnowledgeArticle } from '../types';
 
 const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
 
@@ -450,9 +450,57 @@ export async function updateUserRoleInFirestore(userId: string, role: UserRole):
 export async function saveIncidentToFirestore(incident: Incident): Promise<void> {
   const path = `incidents/${incident.id}`;
   try {
-    await setDoc(doc(db, 'incidents', incident.id), incident, { merge: true });
+    const clean = JSON.parse(JSON.stringify(incident));
+    await setDoc(doc(db, 'incidents', incident.id), clean, { merge: true });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function saveKnowledgeArticleToFirestore(article: KnowledgeArticle): Promise<void> {
+  const path = `knowledgeArticles/${article.id}`;
+  try {
+    const clean = JSON.parse(JSON.stringify(article));
+    await setDoc(doc(db, 'knowledgeArticles', article.id), clean, { merge: true });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeToKnowledgeArticles(
+  onUpdate: (articles: KnowledgeArticle[]) => void,
+  onError?: (error: Error) => void
+): () => void {
+  const path = 'knowledgeArticles';
+  try {
+    const q = query(collection(db, path), limit(50));
+    return onSnapshot(
+      q,
+      (snapshot) => {
+        const items: KnowledgeArticle[] = [];
+        snapshot.forEach((docSnap) => {
+          items.push(docSnap.data() as KnowledgeArticle);
+        });
+        if (items.length > 0) onUpdate(items);
+      },
+      (error) => {
+        console.warn('Knowledge subscription note:', error.message);
+        if (onError) onError(error);
+      }
+    );
+  } catch (err) {
+    console.warn('Failed to attach knowledge listener:', err);
+    return () => {};
+  }
+}
+
+export async function listAuditLogsFromFirestore(): Promise<AuditLogEntry[]> {
+  try {
+    const snapshot = await getDocs(query(collection(db, 'auditLogs'), limit(100)));
+    return snapshot.docs.map((d) => d.data() as AuditLogEntry);
+  } catch (err) {
+    console.warn('Audit logs fetch note:', err);
+    return [];
   }
 }
 

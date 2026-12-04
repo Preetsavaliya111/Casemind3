@@ -8,13 +8,15 @@ interface CreateTicketModalProps {
   onClose: () => void;
   onCreateIncident: (incident: Incident) => void;
   currentUser: UserProfile;
+  availableAssignees?: UserProfile[];
 }
 
 export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
   isOpen,
   onClose,
   onCreateIncident,
-  currentUser
+  currentUser,
+  availableAssignees = TEAM_USERS,
 }) => {
   const [title, setTitle] = useState('');
   const [severity, setSeverity] = useState<Severity>('P1 - HIGH');
@@ -51,7 +53,8 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
     setIsSubmitting(true);
 
     setTimeout(() => {
-      const selectedAssignee = TEAM_USERS.find(u => u.id === assigneeId) || TEAM_USERS[0];
+      const assigneesList = availableAssignees.length > 0 ? availableAssignees : TEAM_USERS;
+      const selectedAssignee = assigneesList.find(u => u.id === assigneeId) || currentUser || assigneesList[0];
       const newId = `INC-${Math.floor(8960 + Math.random() * 39)}`;
 
       const newIncident: Incident = {
@@ -200,32 +203,32 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-[#dae2fd] space-y-4 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between border-b border-[#eaedff] pb-3">
+    <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+      <div className="bg-[var(--cm-bg-card)] rounded-2xl max-w-xl w-full p-6 shadow-2xl border border-[var(--cm-border-strong)] space-y-4 max-h-[90vh] overflow-y-auto text-[var(--cm-text-primary)]">
+        <div className="flex items-center justify-between border-b border-[var(--cm-border)] pb-3">
           <div className="flex items-center space-x-2">
-            <span className="p-1.5 rounded-lg bg-[#eaedff] text-[#3525cd]">
-              <PlusCircle className="w-5 h-5 text-[#3525cd]" />
+            <span className="p-1.5 rounded-lg bg-[#38BDF8]/15 text-[#38BDF8]">
+              <PlusCircle className="w-5 h-5" />
             </span>
             <div>
-              <h3 className="text-base font-bold text-[#131b2e]">
+              <h3 className="text-base font-bold text-[var(--cm-text-primary)]">
                 Create Incident / Support Ticket
               </h3>
-              <p className="text-xs text-[#464555]">
+              <p className="text-xs text-[var(--cm-text-secondary)]">
                 Ingest a new case into CaseMind cognitive pipeline with instant RCA correlation.
               </p>
             </div>
           </div>
 
-          <button onClick={onClose} className="p-1.5 rounded-lg text-[#777587] hover:bg-[#f2f3ff]">
+          <button onClick={onClose} className="p-1.5 rounded-lg text-[var(--cm-text-muted)] hover:bg-[var(--cm-bg-elevated)] cursor-pointer">
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {isViewer && (
-          <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900 flex items-center space-x-2">
-            <AlertCircle className="w-4 h-4 text-amber-700 shrink-0" />
-            <span>Viewer role is read-only. Switch to Agent, Manager, or Admin in Settings to create cases.</span>
+          <div className="p-3 bg-[#F59E0B]/15 border border-[#F59E0B]/30 rounded-lg text-xs text-[#FBBF24] flex items-center space-x-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>Viewer role is read-only. Request AGENT, MANAGER, or ADMIN clearance to create incidents.</span>
           </div>
         )}
 
@@ -324,16 +327,16 @@ export const CreateTicketModal: React.FC<CreateTicketModalProps> = ({
 
           {/* Assignee selection */}
           <div>
-            <label className="text-xs font-bold text-[#464555] uppercase tracking-wider font-mono block mb-1">
+            <label className="text-xs font-bold text-[var(--cm-text-secondary)] uppercase tracking-wider font-mono block mb-1">
               Assign Lead Engineer
             </label>
             <select
               value={assigneeId}
               disabled={isViewer}
               onChange={(e) => setAssigneeId(e.target.value)}
-              className="w-full px-3 py-2 bg-[#f2f3ff] border border-[#c7c4d8] rounded-lg text-xs text-[#131b2e] font-sans focus:ring-2 focus:ring-[#3525cd]"
+              className="w-full px-3 py-2 bg-[var(--cm-bg-secondary)] border border-[var(--cm-border)] rounded-lg text-xs text-[var(--cm-text-primary)] font-sans focus:ring-2 focus:ring-[#38BDF8]"
             >
-              {TEAM_USERS.map((user) => (
+              {(availableAssignees.length > 0 ? availableAssignees : TEAM_USERS).map((user) => (
                 <option key={user.id} value={user.id}>
                   {user.name} ({user.role} — {user.team})
                 </option>

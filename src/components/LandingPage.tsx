@@ -176,8 +176,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             />
           </Suspense>
           {/* Subtle editorial vignette for legibility without hiding the 3D centerpiece */}
-          <div className="absolute inset-0 bg-linear-to-r from-[#05070B] via-[#05070B]/65 to-transparent pointer-events-none" />
-          <div className="absolute inset-x-0 bottom-0 h-28 bg-linear-to-t from-[#05070B] to-transparent pointer-events-none" />
+          <div className="absolute inset-0 bg-linear-to-r from-[#05070B]/95 via-[#05070B]/35 to-transparent pointer-events-none" />
+          <div className="absolute inset-x-0 bottom-0 h-20 bg-linear-to-t from-[#05070B] to-transparent pointer-events-none" />
         </div>
 
         {/* Hero Content Overlay */}
@@ -273,7 +273,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     </div>
                     <button
                       onClick={onExploreCaseMind}
-                      className="w-full py-2 rounded-lg bg-[#6366F1] hover:bg-[#5558E6] text-white font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                      className="w-full py-2 rounded-lg bg-[#0EA5E9] hover:bg-[#0284C7] text-[#05070B] font-semibold flex items-center justify-center gap-2 cursor-pointer"
                     >
                       <span>Open Full Investigation Workspace</span>
                       <ArrowRight className="w-3.5 h-3.5" />
